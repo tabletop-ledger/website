@@ -1,0 +1,21 @@
+{
+  "name": "tabletop-ledger-website",
+  "version": "1.0.0",
+  "description": "Public product website and guides for Tabletop Ledger",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "build": "node build.mjs",
+    "preview": "node preview.mjs",
+    "browser": "npm run build && node tests/browser.mjs"
+  },
+  "keywords": [],
+  "dependencies": {
+    "posthog-js": "1.467.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright": "1.66.1"
+  },
+  "type": "module",
+  "private": true
+}
