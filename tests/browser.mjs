@@ -13,16 +13,16 @@ async function context(opts={}){
    const url=new URL(route.request().url());
    if(url.hostname==='tabletopledger.com'){
     let p=url.pathname==='/'?'/index.html':url.pathname.replace(/\/$/,'');if(!extname(p))p+='.html';
-    try{await route.fulfill({status:200,contentType:types[extname(p)]||'application/octet-stream',body: p==='/assets/analytics.js' ? Buffer.from((await readFile('dist'+p,'utf8')).replace(/api_host:.*?posthog.com./,'debug:true,opt_out_useragent_filter:true,api_host:'+JSON.stringify('https://us.i.posthog.com'))) : await readFile('dist'+p)});}catch{await route.fulfill({status:404,body:'not found'});}
+    try{await route.fulfill({status:200,contentType:types[extname(p)]||'application/octet-stream',body: p==='/assets/analytics.js' ? Buffer.from((await readFile('dist'+p,'utf8')).replace(/api_host:.*?posthog.com./,'opt_out_useragent_filter:true,api_host:'+JSON.stringify('https://us.i.posthog.com'))) : await readFile('dist'+p)});}catch{await route.fulfill({status:404,body:'not found'});}
    }else if(url.hostname.endsWith('posthog.com')){
     results.push({path:url.pathname,body:route.request().postData(),method:route.request().method()});
     await route.fulfill({status:200,contentType:'application/json',body:'{"status":1,"featureFlags":{},"sessionRecording":false}',headers:{'access-control-allow-origin':'*'}});
-   }else {console.log('blocked external',url.hostname,url.pathname);await route.abort();}
+   }else await route.abort();
  });
  return c;
 }
 try{
- const d=await context({viewport:{width:1440,height:1000}}),page=await d.newPage();const errs=[];page.on('pageerror',e=>errs.push(e.message));page.on('console',m=>console.log('browser:',m.type(),m.text()));
+ const d=await context({viewport:{width:1440,height:1000}}),page=await d.newPage();const errs=[];page.on('pageerror',e=>errs.push(e.message));
  await page.goto('https://tabletopledger.com/?utm_source=chatgpt&utm_medium=ai&utm_campaign=ledger-website&email=secret@example.com',{referer:'https://chatgpt.com/c/private-conversation'});
  await page.waitForSelector('[data-consent-banner]:visible');await page.waitForTimeout(500);assert.equal(results.length,0,'no SDK traffic before consent');
  await page.evaluate(async()=>{await Promise.all([...document.images].map(i=>{i.loading='eager';return i.decode().catch(()=>{})}));});await page.screenshot({path:'/tmp/ledger-website-desktop.png',fullPage:true});await page.screenshot({path:'/tmp/ledger-website-desktop-top.png'});
@@ -34,7 +34,11 @@ try{
  assert.ok(body.includes('ledger-website'),'recognized campaign present');
  await page.locator('[data-app-store="hero"]').evaluate(a=>a.addEventListener('click',e=>e.preventDefault()));
  await page.locator('[data-app-store="hero"]').click();
- await page.waitForTimeout(900);const beacons=await page.evaluate(()=>window.__testBeacons);assert.ok([...results,...beacons].some(x=>x.body?.includes('website_app_store_click')),'outbound click captured');assert.ok(!JSON.stringify(beacons).includes('secret@example.com'),'no sensitive data in beacon');
+ await page.waitForTimeout(900);const beacons=(await page.evaluate(()=>window.__testBeacons)).map(x=>({...x,body:x.url.includes('compression=base64')?Buffer.from(x.body,'base64').toString('utf8'):x.body}));
+ assert.ok([...results,...beacons].some(x=>x.body?.includes('website_app_store_click')),'outbound click captured');
+ const observed=JSON.parse(beacons[0].body).batch[0];assert.equal(observed.properties.cta_position,'hero');assert.equal(observed.properties.$process_person_profile,false);
+ const pageEvent=JSON.parse(results.find(x=>x.body?.includes('website_page_view')).body).batch[0];assert.equal(observed.properties.distinct_id,pageEvent.properties.distinct_id);
+ assert.ok(!JSON.stringify(beacons).includes('secret@example.com'),'no sensitive data in beacon');
  await page.goto('https://tabletopledger.com/board-game-journal');await page.waitForTimeout(800);assert.ok(results.some(x=>x.body?.includes('board-game-journal')&&x.body?.includes('ledger-website')),'campaign persists within a tab');
  await page.goto('https://tabletopledger.com/privacy');await page.waitForTimeout(700);await page.getByRole('button',{name:'Turn off analytics'}).click();await page.waitForTimeout(300);const count=results.length;
  await page.goto('https://tabletopledger.com/');await page.waitForTimeout(600);assert.equal(results.length,count,'no post-optout traffic');
