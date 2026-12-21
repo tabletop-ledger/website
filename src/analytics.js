@@ -26,9 +26,9 @@ function update(){
 const POSITIONS = new Set(['nav','hero','sample','features','guide','footer','bottom']);
 function sanitizedEvent(event){
  if (!event || choice !== 'granted' || !visit || !['website_page_view','website_app_store_click'].includes(event.event))return null;
- const props={site:'tabletopledger.com',page_path:pagePath(location.pathname),...visit.attribution,distinct_id:visit.id,$geoip_disable:true,$process_person_profile:false};
+ const props={token,site:'tabletopledger.com',page_path:pagePath(location.pathname),...visit.attribution,distinct_id:visit.id,$geoip_disable:true,$process_person_profile:false};
  if(event.event==='website_app_store_click')props.cta_position=POSITIONS.has(event.properties?.cta_position)?event.properties.cta_position:'guide';
- return {...event,properties:props};
+ return {event:event.event,uuid:event.uuid,timestamp:event.timestamp,properties:props};
 }
 async function enable(){
  if(!allowed||choice!=='granted'||started)return;

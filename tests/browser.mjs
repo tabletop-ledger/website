@@ -8,6 +8,7 @@ const types={'.html':'text/html;charset=utf-8','.js':'text/javascript','.css':'t
 const results=[];
 async function context(opts={}){
  const c=await b.newContext({userAgent:"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",...opts});
+ await c.addInitScript(()=>{window.__testBeacons=[];navigator.sendBeacon=(url,data)=>{Promise.resolve(data instanceof Blob?data.text():String(data)).then(body=>window.__testBeacons.push({url,body}));return true;};});
  await c.route('**/*',async route=>{
    const url=new URL(route.request().url());
    if(url.hostname==='tabletopledger.com'){
@@ -33,7 +34,7 @@ try{
  assert.ok(body.includes('ledger-website'),'recognized campaign present');
  await page.locator('[data-app-store="hero"]').evaluate(a=>a.addEventListener('click',e=>e.preventDefault()));
  await page.locator('[data-app-store="hero"]').click();
- await page.waitForTimeout(900);assert.ok(results.some(x=>x.body?.includes('website_app_store_click')),'outbound click captured');
+ await page.waitForTimeout(900);const beacons=await page.evaluate(()=>window.__testBeacons);assert.ok([...results,...beacons].some(x=>x.body?.includes('website_app_store_click')),'outbound click captured');assert.ok(!JSON.stringify(beacons).includes('secret@example.com'),'no sensitive data in beacon');
  await page.goto('https://tabletopledger.com/board-game-journal');await page.waitForTimeout(800);assert.ok(results.some(x=>x.body?.includes('board-game-journal')&&x.body?.includes('ledger-website')),'campaign persists within a tab');
  await page.goto('https://tabletopledger.com/privacy');await page.waitForTimeout(700);await page.getByRole('button',{name:'Turn off analytics'}).click();await page.waitForTimeout(300);const count=results.length;
  await page.goto('https://tabletopledger.com/');await page.waitForTimeout(600);assert.equal(results.length,count,'no post-optout traffic');
