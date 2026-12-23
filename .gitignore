@@ -6,3 +6,7 @@ dist/
 playwright-report/
 test-results/
 .DS_Store
+
+.catalog-test-dist/
+.env.*
+!.env.example

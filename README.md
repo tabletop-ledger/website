@@ -1,10 +1,10 @@
 # Tabletop Ledger website
 
-Public marketing website for [Tabletop Ledger](https://apps.apple.com/us/app/tabletop-ledger/id6834838071), a local-first board game journal for iPhone and iPad. Static HTML; no database or server runtime required.
+Public marketing website for [Tabletop Ledger](https://apps.apple.com/us/app/tabletop-ledger/id6834838071), a local-first board game journal for iPhone and iPad. The public pages are static HTML; a separate Vercel Function serves the authenticated iOS board-game catalog. No database is required.
 
 ## Development
 
-Node.js 22+, then:
+Use Node.js 26 to match the website's Vercel runtime, then:
 
 ```sh
 npm ci
@@ -13,7 +13,7 @@ npm test
 npm run preview
 ```
 
-The static files are in `dist/`, preview is at http://localhost:4174. Vercel uses `npm run build` (output `dist`, clean URLs). The canonical production domain is https://tabletopledger.com.
+The static files are in `dist/`, preview is at http://localhost:4174. Catalog tests compile to `.catalog-test-dist/` outside the public output directory. Vercel uses `npm run build` (output `dist`, clean URLs). The canonical production domain is https://tabletopledger.com.
 
 Browser smoke test: `node tests/browser.mjs` (set CHROME_PATH to a Chromium executable on non-macOS). It serves the production build through intercepted Playwright routes and intercepts PostHog requests, so tests never send actual events. The test checks consent/withdrawal, outbound CTA, attribution across navigation, mobile/desktop overflow, and all static pages.
 
@@ -48,3 +48,28 @@ No raw URL query, path from an arbitrary referrer, or custom identifiers are for
 The default outbound link uses the dedicated App Store Connect campaign `Ledger Website`. Override with `APP_STORE_CAMPAIGN_URL` only if the replacement is a valid Apple link for this app. Outbound clicks are **not installs**. Apple reports aggregate installs for the campaign subject to its privacy thresholds/delay. Never join those aggregates to individual website visits.
 
 Recommended dashboard metrics: consented website pageviews by landing path; recognized traffic source/medium; unique visit IDs by source; distinct visits clicking through to the App Store (and rates); separate Apple campaign installs if available.
+
+## Authenticated app catalog
+
+The iOS-only catalog endpoint is `POST https://tabletopledger.com/api/board-games`.
+The `api/board-games/index.ts` Vercel Function and `lib/board-games/` retain the existing request and response contract, Firebase App Check verification, BoardGameDB lookups, cache, and operational diagnostics. The website does not call this endpoint.
+
+Configure these server-side Vercel project environment variables in **Production** before deploying the new function. Do not commit their values or embed them in the website JavaScript:
+
+| Variable | Purpose |
+| --- | --- |
+| `BGDB_API_KEY` | Existing private BoardGameDB API key |
+| `LEDGER_FIREBASE_PROJECT_NUMBER` | Existing Firebase project number |
+| `LEDGER_FIREBASE_APP_ID` | Exact production iOS Firebase app ID |
+| `LEDGER_PREVIEW_FIREBASE_APP_ID` | Distinct preview iOS Firebase app ID in that same project |
+| `LEDGER_CACHE_POSTHOG_PROJECT_TOKEN` | Optional existing project ingestion token for anonymous operational cache metrics |
+
+The handler fails closed if the required configuration is absent or invalid. Every request, including a cache hit, requires an unexpired App Check proof for one of the explicitly registered app identities. Search responses remain private/no-store, and cache writes remain limited to successful non-empty results (24 hours for searches, seven days for expansions). The upstream request and cache metrics do not contain queries, catalog IDs, tokens, or user/device identifiers.
+
+`npm run test:board-games` runs the copied contract/auth/cache tests with synthetic credentials and mocked providers; it sends no real requests. `npm test` also runs the existing website tests after `npm run build`.
+
+Rollout order:
+1. Deploy this function with the existing Firebase and provider configuration; check that GET returns 405, an unauthenticated JSON POST returns 401 and `Cache-Control: private, no-store`, and no public website assets contain backend secrets.
+2. Verify search and expansions from signed Preview and production iPhone builds and observe status-only provider/cache metrics. A valid signed request is needed to establish real end-to-end lookup.
+3. Only then switch the old `api.luis.app/api/board-games` route to transparent forwarding, preserving its POST method, App Check header, status, retry header, and response body for previously installed builds. Leave the old domain functional and revert the forwarding change if smoke tests fail.
+4. Point future iOS builds at the new endpoint. The legacy route remains supported for installed apps.
