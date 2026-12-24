@@ -73,3 +73,24 @@ Rollout order:
 2. Verify search and expansions from signed Preview and production iPhone builds and observe status-only provider/cache metrics. A valid signed request is needed to establish real end-to-end lookup.
 3. Only then switch the old `api.luis.app/api/board-games` route to transparent forwarding, preserving its POST method, App Check header, status, retry header, and response body for previously installed builds. Leave the old domain functional and revert the forwarding change if smoke tests fail.
 4. Point future iOS builds at the new endpoint. The legacy route remains supported for installed apps.
+
+## Code scanning
+
+For this public repository, enable GitHub Actions and allow the pinned
+`actions/checkout` and `github/codeql-action` actions. Under repository security
+settings, use CodeQL **advanced setup** with [the workflow](.github/workflows/codeql.yml).
+Disable CodeQL default setup before uploading advanced results. Allow the analysis
+job to write security events for SARIF uploads. Keep fork approvals and read-only
+fork tokens in place. GitHub handles fork uploads on `pull_request`. No deployment
+environment, custom secrets, package installation or website build is needed.
+
+The independent checks are `Analyze (javascript-typescript)` for the frontend,
+serverless API and other JS/TS sources, and `Analyze (actions)` for workflows.
+They run on pull requests, merge queue checks, pushes to `main`, and Tuesdays
+at 05:27 UTC. Use **Actions → CodeQL → Run workflow** for a manual scan once
+the workflow is on the default branch.
+
+After the first run, confirm both analysis jobs uploaded results and check
+**Security → Code scanning** for both languages on the corresponding ref.
+Review each alert's data flow or workflow permissions before fixing or recording
+a justified dismissal. A passing workflow alone does not establish zero alerts.
