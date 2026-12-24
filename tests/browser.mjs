@@ -57,7 +57,7 @@ async function context(opts = {}) {
       } catch {
         await route.fulfill({ status: 404, body: "not found" });
       }
-    } else if (url.hostname.endsWith("posthog.com")) {
+    } else if (url.hostname === "posthog.com" || url.hostname.endsWith(".posthog.com")) {
       results.push({
         path: url.pathname,
         body: route.request().postData(),
