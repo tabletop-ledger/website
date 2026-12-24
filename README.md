@@ -15,7 +15,27 @@ npm run preview
 
 The static files are in `dist/`, preview is at http://localhost:4174. Catalog tests compile to `.catalog-test-dist/` outside the public output directory. Vercel uses `npm run build` (output `dist`, clean URLs). The canonical production domain is https://tabletopledger.com.
 
-Browser smoke test: `node tests/browser.mjs` (set CHROME_PATH to a Chromium executable on non-macOS). It serves the production build through intercepted Playwright routes and intercepts PostHog requests, so tests never send actual events. The test checks consent/withdrawal, outbound CTA, attribution across navigation, mobile/desktop overflow, and all static pages.
+Run `npm run browser` to rebuild and test with Playwright Chromium (or set `CHROME_PATH` to an installed Chromium executable). It serves the production build through intercepted Playwright routes and intercepts PostHog requests, so tests never send actual events. The test checks consent/withdrawal, outbound CTA, attribution across navigation, mobile/desktop overflow, and all static pages.
+
+### Website test suite
+
+Pull requests and merge groups run separate **Website typecheck** and **Website tests** jobs on Ubuntu. To reproduce the suite locally with Node 26.6.0 and Python 3.9+ (standard library only), run
+
+```sh
+npm ci
+npm run typecheck
+npm run build
+npm run test:ci
+npx playwright install --only-shell chromium
+npm run browser:ci
+```
+
+On Linux CI the install command also uses `--with-deps`. Both suites read the same built pages. The Node glob includes the mocked catalog tests once. No BGDB or production credentials are needed.
+
+Node's JUnit reporter feeds `scripts/junit.py`, which groups cases by file and excludes raw diagnostics from the XML. See the job log for assertion details. The browser steps still run after Node test failures. Actions uploads available `test-results/node.xml` and `test-results/browser.xml` together as `website-test-results-attempt-<run_attempt>` for 14 days. A failed build or browser install produces no synthetic cases.
+
+To check ingestion after publication, match the GitHub run ID, head SHA and attempt in Spectral to that attempt's artifact. Compare case counts, durations and health for `website.attribution`, `website.board-games`, `website.site` and `website.browser` against the XML. For a disposable failure check, add a throwing `node:test` case and a skipped case in a temporary `tests/fixture.test.mjs`. Verify the tests job stays red, both reports upload and Spectral shows the failure and skip under `website.fixture`. Remove the fixture before merging.
+
 
 ## Pages and search
 
