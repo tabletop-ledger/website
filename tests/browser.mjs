@@ -1,12 +1,20 @@
 import {chromium} from 'playwright';
+import {existsSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
 import {extname} from 'node:path';
 import assert from 'node:assert/strict';
 import {paths} from '../src/content.mjs';
-const b=await chromium.launch({executablePath:process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,args:['--no-sandbox']});
+import {test} from 'node:test';
+async function launch(t) {
+ const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+ const fallback = !existsSync(chromium.executablePath()) && existsSync(chrome) ? chrome : undefined;
+ const browser = await chromium.launch({executablePath: process.env.CHROME_PATH || fallback});
+ t.after(() => browser.close());
+ return browser;
+}
 const types={'.html':'text/html;charset=utf-8','.js':'text/javascript','.css':'text/css','.jpg':'image/jpeg','.png':'image/png','.xml':'application/xml','.txt':'text/plain'};
 const results=[];
-async function context(opts={}){
+async function context(b, opts={}){
  const c=await b.newContext({userAgent:"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",...opts});
  await c.addInitScript(()=>{window.__testBeacons=[];navigator.sendBeacon=(url,data)=>{Promise.resolve(data instanceof Blob?data.text():String(data)).then(body=>window.__testBeacons.push({url,body}));return true;};});
  await c.route('**/*',async route=>{
@@ -21,8 +29,9 @@ async function context(opts={}){
  });
  return c;
 }
-try{
- const d=await context({viewport:{width:1440,height:1000}}),page=await d.newPage();const errs=[];page.on('pageerror',e=>errs.push(e.message));
+test('desktop consent, attribution, withdrawal and page integrity', async t => {
+ const b=await launch(t);
+ const d=await context(b,{viewport:{width:1440,height:1000}}),page=await d.newPage();const errs=[];page.on('pageerror',e=>errs.push(e.message));
  await page.goto('https://tabletopledger.com/?utm_source=chatgpt&utm_medium=ai&utm_campaign=ledger-website&email=secret@example.com',{referer:'https://chatgpt.com/c/private-conversation'});
  await page.waitForSelector('[data-consent-banner]:visible');await page.waitForTimeout(500);assert.equal(results.length,0,'no SDK traffic before consent');
  await page.evaluate(async()=>{await Promise.all([...document.images].map(i=>{i.loading='eager';return i.decode().catch(()=>{})}));});await page.screenshot({path:'/tmp/ledger-website-desktop.png',fullPage:true});await page.screenshot({path:'/tmp/ledger-website-desktop-top.png'});
@@ -45,7 +54,11 @@ try{
  for(const path of paths){await page.goto('https://tabletopledger.com'+path);assert.equal(await page.locator('h1').count(),1);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),'desktop overflow '+path);await page.evaluate(async()=>{await Promise.all([...document.images].map(i=>{i.loading='eager';return i.decode()}));});assert.equal(await page.locator('img').evaluateAll(a=>a.filter(x=>!x.complete||!x.naturalWidth).length),0,'missing image '+path);}
  assert.deepEqual(errs,[]);
  await d.close();
- const m=await context({viewport:{width:390,height:844},isMobile:true,deviceScaleFactor:1,hasTouch:true});const phone=await m.newPage();await phone.goto('https://tabletopledger.com/');await phone.waitForSelector('[data-consent-banner]:visible');await phone.getByRole('button',{name:'No thanks'}).click();await phone.evaluate(async()=>{await Promise.all([...document.images].map(i=>{i.loading='eager';return i.decode()}));});await phone.screenshot({path:'/tmp/ledger-website-mobile.png',fullPage:true});await phone.screenshot({path:'/tmp/ledger-website-mobile-top.png'});
+});
+
+test('mobile consent dismissal and page layout', async t => {
+ const b=await launch(t);
+ const m=await context(b,{viewport:{width:390,height:844},isMobile:true,deviceScaleFactor:1,hasTouch:true});const phone=await m.newPage();await phone.goto('https://tabletopledger.com/');await phone.waitForSelector('[data-consent-banner]:visible');await phone.getByRole('button',{name:'No thanks'}).click();await phone.evaluate(async()=>{await Promise.all([...document.images].map(i=>{i.loading='eager';return i.decode()}));});await phone.screenshot({path:'/tmp/ledger-website-mobile.png',fullPage:true});await phone.screenshot({path:'/tmp/ledger-website-mobile-top.png'});
  for(const path of paths){await phone.goto('https://tabletopledger.com'+path);assert.ok(await phone.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),'mobile overflow '+path);}
- await m.close();console.log('Browser route, consent, attribution, screenshots and mobile tests passed.');
-}finally{await b.close();}
+ await m.close();
+});

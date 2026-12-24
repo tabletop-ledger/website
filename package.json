@@ -8,7 +8,9 @@
     "preview": "node preview.mjs",
     "browser": "npm run build && node tests/browser.mjs",
     "test:board-games": "tsc && node --test tests/board-games.test.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:ci": "tsc && python3 scripts/junit.py node.xml tests/*.test.mjs",
+    "browser:ci": "python3 scripts/junit.py browser.xml tests/browser.mjs"
   },
   "keywords": [],
   "dependencies": {
