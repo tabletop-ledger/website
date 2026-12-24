@@ -10,31 +10,26 @@ import handler from "../.catalog-test-dist/api/board-games/index.js";
 import { reportCacheMetric } from "../.catalog-test-dist/lib/board-games/cache-metrics.js";
 import { cachedCatalogLookup } from "../.catalog-test-dist/lib/board-games/cache.js";
 
-const makeRow = (id, name, kind = "game", yearPublished = null) => ({
+const catalogRow = (id, name, kind = "game", yearPublished = null) => ({
   id: "aa136100-0b18-4441-a3ae-0e22fd7665" + id,
   name,
   kind,
   yearPublished,
+});
+
+const makeRow = (...args) => ({
+  ...catalogRow(...args),
   thumbnail: "/no-redistribution",
 });
 
 test("validates operation, arguments, UUID and normalized search", () => {
-  assert.deepEqual(
-    parseCatalogRequest({ operation: "search", query: "  Dune  " }),
-    { operation: "search", query: "Dune" },
-  );
-  assert.equal(
-    parseCatalogRequest({ operation: "search", query: "G" }),
-    undefined,
-  );
-  assert.equal(
-    parseCatalogRequest({ operation: "search", query: "Dune\nDune" }),
-    undefined,
-  );
-  assert.equal(
-    parseCatalogRequest({ operation: "search", query: "a".repeat(81) }),
-    undefined,
-  );
+  assert.deepEqual(parseCatalogRequest({ operation: "search", query: "  Dune  " }), {
+    operation: "search",
+    query: "Dune",
+  });
+  assert.equal(parseCatalogRequest({ operation: "search", query: "G" }), undefined);
+  assert.equal(parseCatalogRequest({ operation: "search", query: "Dune\nDune" }), undefined);
+  assert.equal(parseCatalogRequest({ operation: "search", query: "a".repeat(81) }), undefined);
   assert.equal(
     parseCatalogRequest({
       operation: "search",
@@ -43,10 +38,7 @@ test("validates operation, arguments, UUID and normalized search", () => {
     }),
     undefined,
   );
-  assert.equal(
-    parseCatalogRequest({ operation: "expansions", gameId: "../suggest" }),
-    undefined,
-  );
+  assert.equal(parseCatalogRequest({ operation: "expansions", gameId: "../suggest" }), undefined);
 });
 
 test("accepts and forwards a two-character game title", async () => {
@@ -56,7 +48,10 @@ test("accepts and forwards a two-character game title", async () => {
     assert.equal(path, "/v1/suggest?q=Go&limit=20");
     return Response.json({ data: [makeRow("20", "Go")] });
   });
-  assert.deepEqual(result.data.map((game) => game.name), ["Go"]);
+  assert.deepEqual(
+    result.data.map((game) => game.name),
+    ["Go"],
+  );
 });
 
 test("forwards a bounded BGDB lookup and keeps distinct Dune editions, without covers", async () => {
@@ -136,9 +131,7 @@ test("returns only explicitly related expansion rows and maps errors safely", as
     { status: 502, message: "upstream_http", provider: { status: 401 } },
   );
   await assert.rejects(
-    catalogLookup(input, "synthetic-token", async () =>
-      Response.json({ data: {} }),
-    ),
+    catalogLookup(input, "synthetic-token", async () => Response.json({ data: {} })),
     { status: 502, message: "upstream_response" },
   );
 });
@@ -154,22 +147,13 @@ test("App Check requires a signed, unexpired token for the exact Ledger registra
   const token = async (options = {}) =>
     new SignJWT({})
       .setProtectedHeader({ alg: "RS256", typ: options.typ ?? "JWT" })
-      .setIssuer(
-        options.iss ?? "https://firebaseappcheck.googleapis.com/123456",
-      )
+      .setIssuer(options.iss ?? "https://firebaseappcheck.googleapis.com/123456")
       .setAudience(options.aud ?? "projects/123456")
       .setSubject(options.sub ?? config.apps[0])
       .setExpirationTime(options.exp ?? "10m")
       .sign(options.sign ?? privateKey);
   assert.equal(await verifiedApp(await token(), config, signatureKey), true);
-  assert.equal(
-    await verifiedApp(
-      await token({ sub: config.apps[1] }),
-      config,
-      signatureKey,
-    ),
-    true,
-  );
+  assert.equal(await verifiedApp(await token({ sub: config.apps[1] }), config, signatureKey), true);
   for (const options of [
     { sub: "1:123456:ios:cafe" },
     { sub: "1:123456:ios:abcd0" },
@@ -179,10 +163,7 @@ test("App Check requires a signed, unexpired token for the exact Ledger registra
     { typ: "other" },
     { sign: other.privateKey },
   ]) {
-    assert.equal(
-      await verifiedApp(await token(options), config, signatureKey),
-      false,
-    );
+    assert.equal(await verifiedApp(await token(options), config, signatureKey), false);
   }
 });
 
@@ -231,9 +212,7 @@ test("HTTP entry point enforces the configured Ledger app IDs before lookup", as
 
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const jwk = { ...(await exportJWK(publicKey)), kid: "fixture", alg: "RS256" };
-  const jwks = t.mock.method(globalThis, "fetch", async () =>
-    Response.json({ keys: [jwk] }),
-  );
+  const jwks = t.mock.method(globalThis, "fetch", async () => Response.json({ keys: [jwk] }));
   const token = (subject) =>
     new SignJWT({})
       .setProtectedHeader({ alg: "RS256", typ: "JWT", kid: "fixture" })
@@ -253,11 +232,7 @@ test("HTTP entry point enforces the configured Ledger app IDs before lookup", as
   assert.equal((await run("POST", prod)).status, 400);
   assert.equal((await run("POST", preview)).status, 400);
   assert.equal((await run("POST", unrelated)).status, 401);
-  for (const id of [
-    "1:123456:ios:abcd",
-    "1:654321:ios:ef01",
-    "1:123456:ios:ef01-extra",
-  ]) {
+  for (const id of ["1:123456:ios:abcd", "1:654321:ios:ef01", "1:123456:ios:ef01-extra"]) {
     process.env.LEDGER_PREVIEW_FIREBASE_APP_ID = id;
     assert.equal((await run("POST", prod)).status, 503);
   }
@@ -276,7 +251,7 @@ test("catalog cache matches exact parsed queries without exposing raw keys", asy
     },
   });
   const result = {
-    data: [makeRow("42", "Everdell")].map(({ thumbnail, ...row }) => row),
+    data: [catalogRow("42", "Everdell")],
     provider: "bgdb",
   };
   const load = async () => result;
@@ -296,10 +271,7 @@ test("catalog cache matches exact parsed queries without exposing raw keys", asy
     return response;
   };
   assert.deepEqual(await lookup(" Everdell ", load), result);
-  assert.deepEqual(
-    await lookup("Everdell", () => assert.fail("hit called provider")),
-    result,
-  );
+  assert.deepEqual(await lookup("Everdell", () => assert.fail("hit called provider")), result);
   assert.deepEqual(await lookup("EVERDELL", load), result);
   assert.deepEqual(await lookup("Éverdell", load), result);
   assert.deepEqual(await lookup("E\u0301verdell", load), result);
@@ -335,25 +307,18 @@ test("expansion cache uses a longer TTL and does not cache failed or empty looku
   );
   await lookup(async () => ({ data: [], provider: "bgdb" }));
   assert.equal(state.size, 0);
-  const { thumbnail, ...expansion } = makeRow(
-    "44",
-    "An Expansion",
-    "expansion",
-  );
+  const expansion = catalogRow("44", "An Expansion", "expansion");
   const result = { data: [expansion], provider: "bgdb" };
   assert.deepEqual(await lookup(async () => result), result);
   await Promise.all(pending);
-  assert.deepEqual(
-    await lookup(() => assert.fail("hit called provider")),
-    result,
-  );
+  assert.deepEqual(await lookup(() => assert.fail("hit called provider")), result);
   assert.deepEqual(attempts, ["miss", "miss", "miss", "hit"]);
 });
 
 test("runtime cache failures and pending writes do not prevent a response", async () => {
   const events = [];
   const pending = [];
-  const { thumbnail, ...row } = makeRow("45", "Dune");
+  const row = catalogRow("45", "Dune");
   const result = { data: [row], provider: "bgdb" };
   let rejectWrite;
   const write = new Promise((_, reject) => {

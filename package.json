@@ -8,7 +8,10 @@
     "preview": "node preview.mjs",
     "browser": "npm run build && node tests/browser.mjs",
     "test:board-games": "tsc && node --test tests/board-games.test.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "format": "prettier --write \"**/*.{js,mjs,ts}\"",
+    "format:check": "prettier --check \"**/*.{js,mjs,ts}\""
   },
   "keywords": [],
   "dependencies": {
@@ -19,11 +22,16 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
     "@types/node": "26.6.11",
     "@vercel/node": "41.0.0",
     "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "globals": "17.15.1",
     "playwright": "1.66.1",
-    "typescript": "npm:@typescript/typescript6@6.0.2"
+    "prettier": "3.10.3",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
+    "typescript-eslint": "8.77.0"
   },
   "type": "module",
   "private": true

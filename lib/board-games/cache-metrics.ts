@@ -5,11 +5,7 @@ interface Metric {
   outcome: "hit" | "miss" | "read_error" | "write_error";
 }
 
-const capture = async (
-  metric: Metric,
-  token: string,
-  send: typeof fetch,
-): Promise<void> => {
+const capture = async (metric: Metric, token: string, send: typeof fetch): Promise<void> => {
   try {
     const response = await send("https://us.i.posthog.com/i/v0/e/", {
       body: JSON.stringify({

@@ -50,8 +50,7 @@ const requestProvider: Transport = async (path, key) => {
     signal: AbortSignal.timeout(4500),
   });
   const retryAfter = response.headers["retry-after"];
-  const headers =
-    typeof retryAfter === "string" ? { "retry-after": retryAfter } : {};
+  const headers = typeof retryAfter === "string" ? { "retry-after": retryAfter } : {};
   if (response.statusCode !== 200) {
     await response.body.dump().catch(() => undefined);
     return new Response(null, { headers, status: response.statusCode });
@@ -84,10 +83,7 @@ const retryDelay = (value: string | null): number => {
     : 60;
 };
 
-const upstreamError = (
-  response: Response,
-  input: CatalogInput,
-): CatalogError => {
+const upstreamError = (response: Response, input: CatalogInput): CatalogError => {
   if (response.status === 429) {
     return new CatalogError(429, "rate_limited", {
       retryAfter: retryDelay(response.headers.get("retry-after")),
@@ -100,11 +96,7 @@ const upstreamError = (
   return new CatalogError(502, "upstream_http", { status: response.status });
 };
 
-const uniqueRows = (
-  rows: unknown[],
-  kind: Row["kind"],
-  limit: number,
-): Row[] => {
+const uniqueRows = (rows: unknown[], kind: Row["kind"], limit: number): Row[] => {
   const unique = new Map<string, Row>();
   for (const value of rows) {
     const parsed = catalogRow.safeParse(value);
@@ -119,11 +111,7 @@ const uniqueRows = (
 const rowsFrom = (payload: unknown, input: CatalogInput): Row[] =>
   input.operation === "search"
     ? uniqueRows(searchData.parse(payload).data, "game", 5)
-    : uniqueRows(
-        expansionData.parse(payload).data.relations.expansions,
-        "expansion",
-        100,
-      );
+    : uniqueRows(expansionData.parse(payload).data.relations.expansions, "expansion", 100);
 
 export const catalogLookup = async (
   input: CatalogInput,

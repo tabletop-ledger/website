@@ -17,6 +17,20 @@ The static files are in `dist/`, preview is at http://localhost:4174. Catalog te
 
 Browser smoke test: `node tests/browser.mjs` (set CHROME_PATH to a Chromium executable on non-macOS). It serves the production build through intercepted Playwright routes and intercepts PostHog requests, so tests never send actual events. The test checks consent/withdrawal, outbound CTA, attribution across navigation, mobile/desktop overflow, and all static pages.
 
+### Code quality
+
+After `npm ci` on Node 26, run the same checks used for pull requests and merge groups:
+
+```sh
+npm run lint
+npm run format:check
+npm run typecheck
+```
+
+Use `npm run lint -- --fix` for automatic ESLint fixes and `npm run format` to apply Prettier. Review the diff, resolve remaining lint findings and rerun the checks. Run `npm run build` and `npm test` separately to verify behavior.
+
+ESLint and Prettier cover browser, Node, catalog and test sources (JS, MJS and TS). Keep generated, vendor and build output exclusions in `eslint.config.mjs` and `.prettierignore` aligned.
+
 ## Pages and search
 
 - Home, journal, play tracker, score tracker, shared game nights, and a factual Board Game Stats comparison.
