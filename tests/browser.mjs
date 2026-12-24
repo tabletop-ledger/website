@@ -1,14 +1,18 @@
 import { chromium } from "playwright";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import assert from "node:assert/strict";
 import { paths } from "../src/content.mjs";
-const b = await chromium.launch({
-  executablePath:
-    process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  headless: true,
-  args: ["--no-sandbox"],
-});
+import { test } from "node:test";
+async function launch(t) {
+  const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const fallback =
+    !existsSync(chromium.executablePath()) && existsSync(chrome) ? chrome : undefined;
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || fallback });
+  t.after(() => browser.close());
+  return browser;
+}
 const types = {
   ".html": "text/html;charset=utf-8",
   ".js": "text/javascript",
@@ -19,7 +23,7 @@ const types = {
   ".txt": "text/plain",
 };
 const results = [];
-async function context(opts = {}) {
+async function context(b, opts = {}) {
   const c = await b.newContext({
     userAgent:
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -73,8 +77,9 @@ async function context(opts = {}) {
   });
   return c;
 }
-try {
-  const d = await context({ viewport: { width: 1440, height: 1000 } }),
+test("desktop consent, attribution, withdrawal and page integrity", async (t) => {
+  const b = await launch(t);
+  const d = await context(b, { viewport: { width: 1440, height: 1000 } }),
     page = await d.newPage();
   const errs = [];
   page.on("pageerror", (e) => errs.push(e.message));
@@ -174,7 +179,11 @@ try {
   }
   assert.deepEqual(errs, []);
   await d.close();
-  const m = await context({
+});
+
+test("mobile consent dismissal and page layout", async (t) => {
+  const b = await launch(t);
+  const m = await context(b, {
     viewport: { width: 390, height: 844 },
     isMobile: true,
     deviceScaleFactor: 1,
@@ -202,7 +211,4 @@ try {
     );
   }
   await m.close();
-  console.log("Browser route, consent, attribution, screenshots and mobile tests passed.");
-} finally {
-  await b.close();
-}
+});

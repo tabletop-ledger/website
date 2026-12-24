@@ -1,0 +1,63 @@
+name: Website test suite
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '26.6.0'
+
+jobs:
+  static:
+    name: Website typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+
+  tests:
+    name: Website tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Build static pages
+        id: build
+        run: npm run build
+      - name: Run Node tests and write JUnit
+        run: npm run test:ci
+      - name: Install Playwright Chromium and Linux dependencies
+        id: chromium
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npx --no-install playwright install --with-deps --only-shell chromium
+      - name: Run browser tests and write JUnit
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: npm run browser:ci
+      - name: Upload website JUnit reports
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: website-test-results-attempt-${{ github.run_attempt }}
+          path: |
+            test-results/node.xml
+            test-results/browser.xml
+          if-no-files-found: error
+          retention-days: 14

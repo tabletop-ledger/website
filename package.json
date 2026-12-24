@@ -11,7 +11,9 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write \"**/*.{js,mjs,ts}\"",
-    "format:check": "prettier --check \"**/*.{js,mjs,ts}\""
+    "format:check": "prettier --check \"**/*.{js,mjs,ts}\"",
+    "test:ci": "tsc && python3 scripts/junit.py node.xml tests/*.test.mjs",
+    "browser:ci": "python3 scripts/junit.py browser.xml tests/browser.mjs"
   },
   "keywords": [],
   "dependencies": {
