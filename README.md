@@ -73,3 +73,17 @@ Rollout order:
 2. Verify search and expansions from signed Preview and production iPhone builds and observe status-only provider/cache metrics. A valid signed request is needed to establish real end-to-end lookup.
 3. Only then switch the old `api.luis.app/api/board-games` route to transparent forwarding, preserving its POST method, App Check header, status, retry header, and response body for previously installed builds. Leave the old domain functional and revert the forwarding change if smoke tests fail.
 4. Point future iOS builds at the new endpoint. The legacy route remains supported for installed apps.
+
+## Claude pull request review
+
+The standalone workflow in `.github/workflows/claude-code-review.yml` leaves Codex and ordinary checks alone. It runs on Ubuntu for opened, reopened, synchronized and ready-for-review PRs. The read-only policy job skips drafts, forks and unknown bots. Both author and event sender must have repository write access, or both must be GitHub's Dependabot account (Bot, ID 49699333, login dependabot[bot]) on a same-repository `dependabot/` branch. Human activity on a bot PR does not qualify. Reserve that namespace for Dependabot.
+
+Both jobs load only the base SHA with checkout credentials disabled. They never install PR dependencies or execute PR files. This uses `pull_request`, so keep fork write tokens and fork secrets disabled and restrict same-repository push access to trusted maintainers who can edit workflows. Review workflow changes carefully. The review job reads contents and requests pull-request write access for COMMENT reviews. Claude receives the PR diff as untrusted input via the Messages API, with no shell, GitHub access, or comment history. Only structured findings become inline comments. Oversized diffs, invalid comments and API errors fail the job.
+
+### Maintainer setup and verification
+
+1. With maintainer approval, use repository Settings → Secrets and variables → Actions to set `ANTHROPIC_API_KEY` to a dedicated, budget-limited Anthropic API key with Claude Sonnet 4.6 access. In the separate Dependabot secrets store set the same name to a separately scoped key. Never put values in files, logs or PRs. GitHub supplies the job token. Keep the requested permissions narrow. If repository policy downgrades review writes, submission fails visibly. Check the job permissions before enabling a required check.
+2. After the workflow and helper land on the base branch, open a small synthetic same-repository draft as a writer. Verify the policy skip, mark ready, and check for one github-actions[bot] Claude review on the current commit under Conversation, with any findings under Files changed. Confirm Codex still runs independently. Reopen without pushing and verify the existing review is reused. Push a new commit and verify a fresh review. Check a genuine Dependabot update separately. Never test with private data.
+3. Run `node --test tests/claude-review.test.mjs` for offline fixtures. For full local validation run `npm run build` before `npm test`.
+
+Concurrent runs for a PR revision serialize. A submitted Actions review with the matching commit and marker suppresses repeat calls. A failed submission can require a new paid call on retry. If enabling merge queue, require **Claude review gate** on individual PRs before queue entry. The same gate on merge groups performs no API calls and relies on that prerequisite. Failed or cancelled eligible jobs do not satisfy the PR gate.

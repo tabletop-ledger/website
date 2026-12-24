@@ -1,0 +1,74 @@
+name: Claude code review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+
+permissions: {}
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  policy:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      decision: ${{ steps.check.outputs.decision }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - id: check
+        run: node .github/claude-review.mjs policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  review:
+    needs: policy
+    if: needs.policy.outputs.decision == 'review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - run: node .github/claude-review.mjs review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  gate:
+    name: Claude review gate
+    needs: [policy, review]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          POLICY: ${{ needs.policy.result }}
+          DECISION: ${{ needs.policy.outputs.decision }}
+          REVIEW: ${{ needs.review.result }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            echo "Merge group relies on individual PR gates. No repeat review."
+          elif [[ "$POLICY:$DECISION:$REVIEW" == success:skip:skipped ]]; then
+            echo "Review skipped by policy. See policy job for reason."
+          elif [[ "$POLICY:$DECISION:$REVIEW" == success:review:success ]]; then
+            echo "Review confirmed."
+          else
+            echo "::error::Claude policy or required review did not succeed."
+            exit 1
+          fi
