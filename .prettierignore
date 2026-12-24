@@ -1,0 +1,12 @@
+dist/
+.catalog-test-dist/
+node_modules/
+vendor/
+.vercel/
+.spectral/
+coverage/
+playwright-report/
+test-results/
+generated/
+*.generated.*
+*.min.js

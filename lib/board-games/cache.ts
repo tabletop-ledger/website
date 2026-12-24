@@ -78,15 +78,12 @@ export const cachedCatalogLookup = async (
   try {
     const selected = store();
     cache = selected;
-    const result = resultSchema.safeParse(
-      await withDeadline(() => selected.get(key)),
-    );
+    const result = resultSchema.safeParse(await withDeadline(() => selected.get(key)));
     if (
       result.success &&
       result.data.data.length <= (input.operation === "search" ? 5 : 100) &&
       result.data.data.every(
-        (row) =>
-          row.kind === (input.operation === "search" ? "game" : "expansion"),
+        (row) => row.kind === (input.operation === "search" ? "game" : "expansion"),
       )
     ) {
       report("hit");

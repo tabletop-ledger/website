@@ -1,12 +1,5 @@
-import {
-  type AppCheckConfig,
-  verifiedApp,
-} from "../../lib/board-games/app-check.js";
-import {
-  CatalogError,
-  catalogLookup,
-  parseCatalogRequest,
-} from "../../lib/board-games/catalog.js";
+import { type AppCheckConfig, verifiedApp } from "../../lib/board-games/app-check.js";
+import { CatalogError, catalogLookup, parseCatalogRequest } from "../../lib/board-games/catalog.js";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { cachedCatalogLookup } from "../../lib/board-games/cache.js";
 import { reportCacheMetric } from "../../lib/board-games/cache-metrics.js";
@@ -23,34 +16,20 @@ const config = (): (AppCheckConfig & { key: string }) | undefined => {
     !/^\d+$/u.test(project) ||
     !app ||
     appId.exec(app)?.groups?.project !== project ||
-    (previewApp &&
-      (previewApp === app ||
-        appId.exec(previewApp)?.groups?.project !== project))
+    (previewApp && (previewApp === app || appId.exec(previewApp)?.groups?.project !== project))
   ) {
     return undefined;
   }
   return { apps: previewApp ? [app, previewApp] : [app], key, project };
 };
 
-const auth = async (
-  req: VercelRequest,
-  settings: AppCheckConfig,
-): Promise<boolean> => {
+const auth = async (req: VercelRequest, settings: AppCheckConfig): Promise<boolean> => {
   const token = req.headers["x-firebase-appcheck"];
-  return (
-    typeof token === "string" &&
-    token.length <= 4096 &&
-    (await verifiedApp(token, settings))
-  );
+  return typeof token === "string" && token.length <= 4096 && (await verifiedApp(token, settings));
 };
 
-const outcome = (
-  operation: string,
-  code: string,
-  upstreamStatus?: number,
-): void => {
+const outcome = (operation: string, code: string, upstreamStatus?: number): void => {
   // One record per attempted provider lookup, with no request payload or identifiers.
-  // eslint-disable-next-line no-console
   console.info(
     JSON.stringify({
       code,
@@ -80,7 +59,6 @@ const lookup = async (
       },
       report: (code) => {
         reportCacheMetric({ operation: body.operation, outcome: code });
-        // eslint-disable-next-line no-console
         console.info(
           JSON.stringify({
             code,
@@ -100,10 +78,7 @@ const lookup = async (
   }
 };
 
-export default async function handler(
-  req: VercelRequest,
-  res: VercelResponse,
-): Promise<void> {
+export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   res.setHeader("Cache-Control", "private, no-store");
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");

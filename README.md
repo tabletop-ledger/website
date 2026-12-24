@@ -37,6 +37,20 @@ Node's JUnit reporter feeds `scripts/junit.py`, which groups cases by file and e
 To check ingestion after publication, match the GitHub run ID, head SHA and attempt in Spectral to that attempt's artifact. Compare case counts, durations and health for `website.attribution`, `website.board-games`, `website.site` and `website.browser` against the XML. For a disposable failure check, add a throwing `node:test` case and a skipped case in a temporary `tests/fixture.test.mjs`. Verify the tests job stays red, both reports upload and Spectral shows the failure and skip under `website.fixture`. Remove the fixture before merging.
 
 
+### Code quality
+
+After `npm ci` on Node 26, run the same checks used for pull requests and merge groups:
+
+```sh
+npm run lint
+npm run format:check
+npm run typecheck
+```
+
+Use `npm run lint -- --fix` for automatic ESLint fixes and `npm run format` to apply Prettier. Review the diff, resolve remaining lint findings and rerun the checks. Run `npm run build` and `npm test` separately to verify behavior.
+
+ESLint and Prettier cover browser, Node, catalog and test sources (JS, MJS and TS). Keep generated, vendor and build output exclusions in `eslint.config.mjs` and `.prettierignore` aligned.
+
 ## Pages and search
 
 - Home, journal, play tracker, score tracker, shared game nights, and a factual Board Game Stats comparison.
