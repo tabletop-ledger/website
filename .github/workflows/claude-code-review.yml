@@ -27,6 +27,16 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
+      # Only before installation. Never execute a moving PR ref with credentials.
+      - &bootstrap
+        name: Load pinned reviewer for first installation
+        if: hashFiles('.github/claude-review.mjs', '.github/workflows/claude-code-review.yml') == ''
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: c918ac7b08ca833aafeba59a71a5df64d4be2eb2
+          sparse-checkout: /.github/claude-review.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - id: check
         run: node .github/claude-review.mjs policy
         env:
@@ -45,6 +55,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
+      - *bootstrap
       - run: node .github/claude-review.mjs review
         env:
           GH_TOKEN: ${{ github.token }}
