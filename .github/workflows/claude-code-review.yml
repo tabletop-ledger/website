@@ -33,7 +33,7 @@ jobs:
         if: hashFiles('.github/claude-review.mjs', '.github/workflows/claude-code-review.yml') == ''
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: 67a5655e84f00aeb9dc0b3cdb35b56fa2252dc24
+          ref: c58bd5507b20250535edf9640dfa65bff2599da8
           sparse-checkout: /.github/claude-review.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
