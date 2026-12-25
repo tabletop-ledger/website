@@ -2,7 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { alreadyReviewed, prepare, publish, skipReason, comments } from "../.github/claude-review.mjs";
+import {
+  alreadyReviewed,
+  prepare,
+  publish,
+  skipReason,
+  comments,
+} from "../.github/claude-review.mjs";
 
 const user = { type: "User", id: 1, login: "writer" };
 const bot = { type: "Bot", id: 49699333, login: "dependabot[bot]" };
@@ -75,18 +81,32 @@ test("stale revisions, overlarge diffs, invalid output and API failures fail clo
     return path.includes("/reviews") ? [] : diff ? "diff" : pr;
   };
   await assert.rejects(prepare({ ...pr, head: { ...pr.head, sha: "old" } }, api), /PR changed/);
-  await assert.rejects(publish({ ...pr, base: { ...pr.base, sha: "old" } }, { findings: [] }, api), /PR changed/);
+  await assert.rejects(
+    publish({ ...pr, base: { ...pr.base, sha: "old" } }, { findings: [] }, api),
+    /PR changed/,
+  );
   await assert.rejects(publish(pr, {}, api), /Missing or invalid/);
   await assert.rejects(publish(pr, { findings: [{ line: 0 }] }, api), /Invalid/);
-  await assert.rejects(prepare(pr, async (_path, _body, diff) => diff ? "a".repeat(60001) : pr), /exceeds/);
-  await assert.rejects(prepare(pr, async () => { throw Error("unavailable"); }), /unavailable/);
+  await assert.rejects(
+    prepare(pr, async (_path, _body, diff) => (diff ? "a".repeat(60001) : pr)),
+    /exceeds/,
+  );
+  await assert.rejects(
+    prepare(pr, async () => {
+      throw Error("unavailable");
+    }),
+    /unavailable/,
+  );
   assert.throws(() => comments([{ line: 0 }]), /Invalid/);
 });
 
 test("provider has no write token or PR checkout and review output must pass trusted publisher", () => {
   const workflow = readFileSync(".github/workflows/claude-code-review.yml", "utf8");
   assert.match(workflow, /types: \[opened, reopened, synchronize, ready_for_review\]/);
-  assert.doesNotMatch(workflow, /pull_request_target|contents: write|ANTHROPIC_API_KEY|allowed_non_write_users|plugins:|plugin_marketplaces:/);
+  assert.doesNotMatch(
+    workflow,
+    /pull_request_target|contents: write|ANTHROPIC_API_KEY|allowed_non_write_users|plugins:|plugin_marketplaces:/,
+  );
   assert.equal(workflow.match(/ref: \$\{\{ github.event.pull_request.base.sha \}\}/g)?.length, 3);
   const provider = workflow.split("  review:\n")[1].split("  publish:\n")[0];
   assert.doesNotMatch(provider, /pull-requests: write|id-token: write|npm |git checkout/);
@@ -112,7 +132,9 @@ test("gate fails closed unless skipped by policy or publication succeeded", () =
   const workflow = readFileSync(".github/workflows/claude-code-review.yml", "utf8");
   const gate = workflow.split("run: |\n").at(-1);
   const run = (POLICY, DECISION, REVIEW, PUBLISH, GITHUB_EVENT_NAME = "pull_request") =>
-    spawnSync("bash", ["-c", gate], { env: { POLICY, DECISION, REVIEW, PUBLISH, GITHUB_EVENT_NAME } }).status;
+    spawnSync("bash", ["-c", gate], {
+      env: { POLICY, DECISION, REVIEW, PUBLISH, GITHUB_EVENT_NAME },
+    }).status;
   assert.equal(run("success", "review", "success", "success"), 0);
   assert.equal(run("success", "skip", "skipped", "skipped"), 0);
   assert.equal(run("skipped", "", "skipped", "skipped", "merge_group"), 0);
@@ -124,8 +146,10 @@ test("gate fails closed unless skipped by policy or publication succeeded", () =
 
 test("missing subscription authentication fails before the Claude step", () => {
   const workflow = readFileSync(".github/workflows/claude-code-review.yml", "utf8");
-  const gate = workflow.split("name: Require subscription authentication")[1]
-    .split("run: |\n")[1].split("      - name:")[0];
+  const gate = workflow
+    .split("name: Require subscription authentication")[1]
+    .split("run: |\n")[1]
+    .split("      - name:")[0];
   const result = spawnSync("bash", ["-c", gate], { env: {}, encoding: "utf8" });
   assert.equal(result.status, 1);
   assert.match(result.stdout, /Configure CLAUDE_CODE_OAUTH_TOKEN/);

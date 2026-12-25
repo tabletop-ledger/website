@@ -79,9 +79,16 @@ export async function alreadyReviewed(pr, api = github) {
   for (let page = 1; page <= 100; page++) {
     const reviews = await api(reviewPath(pr) + "/reviews?per_page=100&page=" + page);
     if (!Array.isArray(reviews)) throw new Error("Invalid review history");
-    if (reviews.some((r) =>
-      r.user?.id === 41898282 && r.commit_id === pr.head.sha &&
-      r.state === "COMMENTED" && r.body?.startsWith(marker(pr)))) return true;
+    if (
+      reviews.some(
+        (r) =>
+          r.user?.id === 41898282 &&
+          r.commit_id === pr.head.sha &&
+          r.state === "COMMENTED" &&
+          r.body?.startsWith(marker(pr)),
+      )
+    )
+      return true;
     if (reviews.length < 100) return false;
   }
   throw new Error("Review history exceeds pagination limit");
@@ -89,11 +96,15 @@ export async function alreadyReviewed(pr, api = github) {
 
 export async function checkRevision(pr, api = github) {
   const current = await api(reviewPath(pr));
-  if (current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha ||
-      current.draft || current.state !== "open" ||
-      current.head.repo?.id !== pr.head.repo.id ||
-      current.base.repo?.id !== pr.base.repo.id ||
-      current.base.ref !== pr.base.ref)
+  if (
+    current.head.sha !== pr.head.sha ||
+    current.base.sha !== pr.base.sha ||
+    current.draft ||
+    current.state !== "open" ||
+    current.head.repo?.id !== pr.head.repo.id ||
+    current.base.repo?.id !== pr.base.repo.id ||
+    current.base.ref !== pr.base.ref
+  )
     throw new Error("PR changed or is no longer ready. Review the current revision.");
 }
 
@@ -122,7 +133,9 @@ export async function publish(pr, report, api = github) {
     commit_id: pr.head.sha,
     event: "COMMENT",
     comments: inline,
-    body: marker(pr) + "\nClaude review — " +
+    body:
+      marker(pr) +
+      "\nClaude review — " +
       (inline.length ? inline.length + " inline finding(s)." : "No actionable findings."),
   });
 }
@@ -130,7 +143,10 @@ export async function publish(pr, report, api = github) {
 export function writeDiff(diff) {
   const delimiter = "review_" + randomUUID();
   if (diff.split(/\r?\n/).includes(delimiter)) throw new Error("Invalid diff delimiter");
-  appendFileSync(process.env.GITHUB_OUTPUT, "diff<<" + delimiter + "\n" + diff + "\n" + delimiter + "\n");
+  appendFileSync(
+    process.env.GITHUB_OUTPUT,
+    "diff<<" + delimiter + "\n" + diff + "\n" + delimiter + "\n",
+  );
 }
 
 async function main() {
@@ -142,7 +158,7 @@ async function main() {
     return ["admin", "maintain", "write"].includes(permission);
   });
   if (process.argv[2] === "policy") {
-    const skip = reason || (await alreadyReviewed(pr) ? "exact revision already reviewed" : null);
+    const skip = reason || ((await alreadyReviewed(pr)) ? "exact revision already reviewed" : null);
     console.log(skip ? "Skipping Claude review: " + skip : "Eligible for review");
     appendFileSync(process.env.GITHUB_OUTPUT, "decision=" + (skip ? "skip" : "review") + "\n");
   } else {
