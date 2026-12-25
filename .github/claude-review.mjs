@@ -53,8 +53,13 @@ const reviewPath = (pr) => "/pulls/" + pr.number;
 const workflowPath = ".github/workflows/claude-code-review.yml";
 const claude = (comment) => comment.user?.id === 209825114 && comment.user?.login === "claude[bot]";
 const marker = (pr) => "<!-- website-claude-review:" + pr.base.sha + ":" + pr.head.sha + " -->";
-export const receiptName = (pr) =>
-  "website-claude-review-v2-" + pr.number + "-" + pr.base.sha + "-" + pr.head.sha;
+const outcomes = ["reviewed", "skipped_trivial", "skipped_previous", "skipped_automated"];
+export const receiptName = (pr, outcome = "reviewed") => {
+  if (!outcomes.includes(outcome)) throw new Error("Unknown review receipt outcome");
+  return (
+    "website-claude-review-v2-" + outcome + "-" + pr.number + "-" + pr.base.sha + "-" + pr.head.sha
+  );
+};
 
 async function pages(api, path) {
   const result = [];
@@ -67,7 +72,7 @@ async function pages(api, path) {
   throw new Error("Review history exceeds pagination limit");
 }
 
-export async function alreadyReviewed(pr, api = github) {
+export async function knownReviewOutcome(pr, api = github) {
   // Respect an exact revision reviewed by the old workflow during migration.
   const previous = await pages(api, reviewPath(pr) + "/reviews");
   if (
@@ -79,41 +84,69 @@ export async function alreadyReviewed(pr, api = github) {
         r.body?.startsWith(marker(pr)),
     )
   )
-    return true;
+    return "reviewed";
 
   // Keep the visible conversation in the official plugin's normal format.
   // The receipt is instead an artifact written only after verification. Scope
   // it to the exact PR/base/head and require a successful trusted workflow run.
-  const name = receiptName(pr);
-  const result = await api("/actions/artifacts?name=" + encodeURIComponent(name) + "&per_page=100");
-  if (!Array.isArray(result.artifacts) || result.total_count > 100)
-    throw new Error("Invalid or excessive review receipt history");
-  for (const artifact of result.artifacts) {
-    const owner = artifact.workflow_run;
+  for (const outcome of outcomes) {
+    const name = receiptName(pr, outcome);
+    const result = await api(
+      "/actions/artifacts?name=" + encodeURIComponent(name) + "&per_page=100",
+    );
     if (
-      artifact.name !== name ||
-      artifact.expired ||
-      !owner ||
-      owner.repository_id !== pr.base.repo.id ||
-      owner.head_repository_id !== pr.head.repo.id ||
-      owner.head_sha !== pr.head.sha ||
-      !Number.isSafeInteger(owner.id)
+      !Array.isArray(result.artifacts) ||
+      !Number.isSafeInteger(result.total_count) ||
+      result.total_count > 100
     )
-      continue;
-    const run = await api("/actions/runs/" + owner.id);
-    if (
-      run.id === owner.id &&
-      run.path === workflowPath &&
-      run.event === "pull_request" &&
-      run.repository?.id === pr.base.repo.id &&
-      run.head_repository?.id === pr.head.repo.id &&
-      run.head_sha === pr.head.sha &&
-      run.head_branch === pr.head.ref &&
-      run.conclusion === "success"
-    )
-      return true;
+      throw new Error("Invalid or excessive review receipt history");
+    for (const artifact of result.artifacts) {
+      const owner = artifact.workflow_run;
+      if (
+        artifact.name !== name ||
+        artifact.expired !== false ||
+        !owner ||
+        owner.repository_id !== pr.base.repo.id ||
+        owner.head_repository_id !== pr.head.repo.id ||
+        owner.head_sha !== pr.head.sha ||
+        !Number.isSafeInteger(owner.id)
+      )
+        continue;
+      const run = await api("/actions/runs/" + owner.id);
+      if (
+        run.id === owner.id &&
+        run.path === workflowPath &&
+        run.event === "pull_request" &&
+        run.repository?.id === pr.base.repo.id &&
+        run.head_repository?.id === pr.head.repo.id &&
+        run.head_sha === pr.head.sha &&
+        run.head_branch === pr.head.ref &&
+        run.conclusion === "success"
+      )
+        return outcome;
+    }
   }
-  return false;
+  return null;
+}
+
+// The official App intentionally refuses self-modifying workflow revisions before
+// installation. Only reviewer-only changes from trusted human writers qualify
+// for a documented maintainer-review bypass. Mixed product changes never do.
+export async function reviewerOnlyChange(pr, sender, api = github) {
+  if (pr.user.type !== "User" || sender.type !== "User") return false;
+  await checkRevision(pr, api);
+  const files = await pages(api, reviewPath(pr) + "/files");
+  await checkRevision(pr, api);
+  const allowed = new Set([
+    workflowPath,
+    ".github/claude-review.mjs",
+    "tests/claude-review.test.mjs",
+    "README.md",
+  ]);
+  return (
+    files.some((file) => file.filename === workflowPath) &&
+    files.every((file) => allowed.has(file.filename) && !file.previous_filename)
+  );
 }
 
 export async function checkRevision(pr, api = github) {
@@ -145,7 +178,7 @@ export async function snapshot(pr, api = github) {
   return { summary: summary.map((c) => c.id), inline: inline.map((c) => c.id) };
 }
 
-export async function verify(pr, before, api = github) {
+export async function verify(pr, before, api = github, result = null) {
   if (!Array.isArray(before?.summary) || !Array.isArray(before?.inline))
     throw new Error("Missing Claude comment snapshot");
   await checkRevision(pr, api);
@@ -163,15 +196,28 @@ export async function verify(pr, before, api = github) {
     ),
   ];
   await checkRevision(pr, api);
-  if (!posted.length)
-    throw new Error(
-      "Claude did not publish a new official review for this revision. Inspect the plugin result.",
-    );
-  // The receipt contains IDs and public SHAs only, not source or credentials.
+  // The plugin may intentionally skip an eligible PR. Keep this distinct
+  // from verified new feedback and never infer a fresh review from old comments.
+  let outcome = "reviewed";
+  if (!posted.length) {
+    outcome = result?.outcome;
+    if (
+      !["skipped_trivial", "skipped_previous", "skipped_automated"].includes(outcome) ||
+      (outcome === "skipped_previous" && !before.summary.length && !before.inline.length) ||
+      (outcome === "skipped_automated" && !dependabot(pr.user))
+    )
+      throw new Error(
+        "Claude did not publish a new official review or report a valid intentional skip. Inspect the plugin result.",
+      );
+  } else if (result?.outcome && result.outcome !== "reviewed") {
+    throw new Error("Official comments conflict with the plugin's completion status.");
+  }
+  // Public IDs and SHAs only, never source or credentials.
   return {
     base: pr.base.sha,
     head: pr.head.sha,
     number: pr.number,
+    outcome,
     comments: posted.map((c) => c.id),
   };
 }
@@ -185,7 +231,13 @@ async function main() {
     return ["admin", "maintain", "write"].includes(permission);
   });
   if (process.argv[2] === "policy") {
-    const skip = reason || ((await alreadyReviewed(pr)) ? "exact revision already reviewed" : null);
+    const prior = reason ? null : await knownReviewOutcome(pr);
+    const skip =
+      reason ||
+      (prior ? "exact revision already completed (" + prior + ")" : null) ||
+      ((await reviewerOnlyChange(pr, sender))
+        ? "reviewer-only workflow update; maintainer review required before App OIDC can use it"
+        : null);
     console.log(skip ? "Skipping Claude review: " + skip : "Eligible for review");
     appendFileSync(process.env.GITHUB_OUTPUT, "decision=" + (skip ? "skip" : "review") + "\n");
   } else {
@@ -198,12 +250,24 @@ async function main() {
         throw new Error(
           "Claude subscription review did not complete. Check the App installation/workflow validation and authentication logs.",
         );
-      const receipt = await verify(pr, JSON.parse(readFileSync(snapshotPath)));
+      const result = process.env.CLAUDE_RESULT ? JSON.parse(process.env.CLAUDE_RESULT) : null;
+      const receipt = await verify(pr, JSON.parse(readFileSync(snapshotPath)), github, result);
+      const message =
+        receipt.outcome === "reviewed"
+          ? "Official Claude feedback verified."
+          : "Official plugin reported intentional skip (" +
+            receipt.outcome +
+            "); no new review claimed.";
+      console.log(message);
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, message + "\n");
       writeFileSync(
         join(process.env.RUNNER_TEMP, "website-claude-receipt.json"),
         JSON.stringify(receipt),
       );
-      appendFileSync(process.env.GITHUB_OUTPUT, "name=" + receiptName(pr) + "\n");
+      appendFileSync(
+        process.env.GITHUB_OUTPUT,
+        "name=" + receiptName(pr, receipt.outcome) + "\noutcome=" + receipt.outcome + "\n",
+      );
     } else {
       throw new Error("Unknown review operation");
     }
