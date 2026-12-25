@@ -1,6 +1,6 @@
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 
 const dependabot = (user) =>
   user?.type === "Bot" && user.id === 49699333 && user.login === "dependabot[bot]";
@@ -49,49 +49,104 @@ const github = (path, body, diff = false) =>
     diff ? "text" : "json",
   );
 
-export function comments(findings) {
-  if (!Array.isArray(findings) || findings.length > 10) throw new Error("Invalid Claude report");
-  return findings.map(({ path, line, body }) => {
-    if (
-      typeof path !== "string" ||
-      !path ||
-      !Number.isSafeInteger(line) ||
-      line < 1 ||
-      typeof body !== "string" ||
-      !body.trim() ||
-      body.length > 3000
-    )
-      throw new Error("Invalid Claude finding");
-    // Treat output as plain text, never as GitHub commands or Markdown embeds.
-    return {
-      path,
-      line,
-      side: "RIGHT",
-      body: body.replaceAll("@", "＠").replace(/[\\<>![\]`]/g, "\\$&"),
-    };
-  });
-}
-
 const reviewPath = (pr) => "/pulls/" + pr.number;
+const workflowPath = ".github/workflows/claude-code-review.yml";
+const claude = (comment) => comment.user?.id === 209825114 && comment.user?.login === "claude[bot]";
 const marker = (pr) => "<!-- website-claude-review:" + pr.base.sha + ":" + pr.head.sha + " -->";
+const outcomes = ["reviewed", "skipped_trivial", "skipped_previous", "skipped_automated"];
+export const receiptName = (pr, outcome = "reviewed") => {
+  if (!outcomes.includes(outcome)) throw new Error("Unknown review receipt outcome");
+  return (
+    "website-claude-review-v2-" + outcome + "-" + pr.number + "-" + pr.base.sha + "-" + pr.head.sha
+  );
+};
 
-export async function alreadyReviewed(pr, api = github) {
+async function pages(api, path) {
+  const result = [];
   for (let page = 1; page <= 100; page++) {
-    const reviews = await api(reviewPath(pr) + "/reviews?per_page=100&page=" + page);
-    if (!Array.isArray(reviews)) throw new Error("Invalid review history");
-    if (
-      reviews.some(
-        (r) =>
-          r.user?.id === 41898282 &&
-          r.commit_id === pr.head.sha &&
-          r.state === "COMMENTED" &&
-          r.body?.startsWith(marker(pr)),
-      )
-    )
-      return true;
-    if (reviews.length < 100) return false;
+    const rows = await api(path + (path.includes("?") ? "&" : "?") + "per_page=100&page=" + page);
+    if (!Array.isArray(rows)) throw new Error("Invalid GitHub review history");
+    result.push(...rows);
+    if (rows.length < 100) return result;
   }
   throw new Error("Review history exceeds pagination limit");
+}
+
+export async function knownReviewOutcome(pr, api = github) {
+  // Respect an exact revision reviewed by the old workflow during migration.
+  const previous = await pages(api, reviewPath(pr) + "/reviews");
+  if (
+    previous.some(
+      (r) =>
+        r.user?.id === 41898282 &&
+        r.commit_id === pr.head.sha &&
+        r.state === "COMMENTED" &&
+        r.body?.startsWith(marker(pr)),
+    )
+  )
+    return "reviewed";
+
+  // Keep the visible conversation in the official plugin's normal format.
+  // The receipt is instead an artifact written only after verification. Scope
+  // it to the exact PR/base/head and require a successful trusted workflow run.
+  for (const outcome of outcomes) {
+    const name = receiptName(pr, outcome);
+    const result = await api(
+      "/actions/artifacts?name=" + encodeURIComponent(name) + "&per_page=100",
+    );
+    if (
+      !Array.isArray(result.artifacts) ||
+      !Number.isSafeInteger(result.total_count) ||
+      result.total_count > 100
+    )
+      throw new Error("Invalid or excessive review receipt history");
+    for (const artifact of result.artifacts) {
+      const owner = artifact.workflow_run;
+      if (
+        artifact.name !== name ||
+        artifact.expired !== false ||
+        !owner ||
+        owner.repository_id !== pr.base.repo.id ||
+        owner.head_repository_id !== pr.head.repo.id ||
+        owner.head_sha !== pr.head.sha ||
+        !Number.isSafeInteger(owner.id)
+      )
+        continue;
+      const run = await api("/actions/runs/" + owner.id);
+      if (
+        run.id === owner.id &&
+        run.path === workflowPath &&
+        run.event === "pull_request" &&
+        run.repository?.id === pr.base.repo.id &&
+        run.head_repository?.id === pr.head.repo.id &&
+        run.head_sha === pr.head.sha &&
+        run.head_branch === pr.head.ref &&
+        run.conclusion === "success"
+      )
+        return outcome;
+    }
+  }
+  return null;
+}
+
+// The official App intentionally refuses self-modifying workflow revisions before
+// installation. Only reviewer-only changes from trusted human writers qualify
+// for a documented maintainer-review bypass. Mixed product changes never do.
+export async function reviewerOnlyChange(pr, sender, api = github) {
+  if (pr.user.type !== "User" || sender.type !== "User") return false;
+  await checkRevision(pr, api);
+  const files = await pages(api, reviewPath(pr) + "/files");
+  await checkRevision(pr, api);
+  const allowed = new Set([
+    workflowPath,
+    ".github/claude-review.mjs",
+    "tests/claude-review.test.mjs",
+    "README.md",
+  ]);
+  return (
+    files.some((file) => file.filename === workflowPath) &&
+    files.every((file) => allowed.has(file.filename) && !file.previous_filename)
+  );
 }
 
 export async function checkRevision(pr, api = github) {
@@ -108,45 +163,63 @@ export async function checkRevision(pr, api = github) {
     throw new Error("PR changed or is no longer ready. Review the current revision.");
 }
 
-export async function prepare(pr, api = github) {
-  await checkRevision(pr, api);
-  const diff = await api(reviewPath(pr), undefined, true);
-  await checkRevision(pr, api);
-  // GitHub Actions passes this data as an action input/environment value.
-  // Stay below Linux's per-variable limit and fail rather than truncate.
-  if (typeof diff !== "string" || Buffer.byteLength(diff, "utf8") > 60_000)
-    throw new Error("PR diff exceeds the supported review size.");
-  return diff;
+async function botComments(pr, api) {
+  const [summary, inline] = await Promise.all([
+    pages(api, "/issues/" + pr.number + "/comments"),
+    pages(api, reviewPath(pr) + "/comments"),
+  ]);
+  return { summary: summary.filter(claude), inline: inline.filter(claude) };
 }
 
-export async function publish(pr, report, api = github) {
+export async function snapshot(pr, api = github) {
   await checkRevision(pr, api);
-  if (await alreadyReviewed(pr, api)) {
-    console.log("Already reviewed this exact revision.");
-    return;
+  const { summary, inline } = await botComments(pr, api);
+  await checkRevision(pr, api);
+  return { summary: summary.map((c) => c.id), inline: inline.map((c) => c.id) };
+}
+
+export async function verify(pr, before, api = github, result = null) {
+  if (!Array.isArray(before?.summary) || !Array.isArray(before?.inline))
+    throw new Error("Missing Claude comment snapshot");
+  await checkRevision(pr, api);
+  const { summary, inline } = await botComments(pr, api);
+  const posted = [
+    ...summary.filter(
+      (c) =>
+        !before.summary.includes(c.id) &&
+        c.body?.startsWith("## Code review") &&
+        c.body.includes("No issues found. Checked for bugs and CLAUDE.md compliance."),
+    ),
+    ...inline.filter(
+      (c) =>
+        !before.inline.includes(c.id) && c.original_commit_id === pr.head.sha && c.body?.trim(),
+    ),
+  ];
+  await checkRevision(pr, api);
+  // The plugin may intentionally skip an eligible PR. Keep this distinct
+  // from verified new feedback and never infer a fresh review from old comments.
+  let outcome = "reviewed";
+  if (!posted.length) {
+    outcome = result?.outcome;
+    if (
+      !["skipped_trivial", "skipped_previous", "skipped_automated"].includes(outcome) ||
+      (outcome === "skipped_previous" && !before.summary.length && !before.inline.length) ||
+      (outcome === "skipped_automated" && !dependabot(pr.user))
+    )
+      throw new Error(
+        "Claude did not publish a new official review or report a valid intentional skip. Inspect the plugin result.",
+      );
+  } else if (result?.outcome && result.outcome !== "reviewed") {
+    throw new Error("Official comments conflict with the plugin's completion status.");
   }
-  if (!report || typeof report !== "object" || !Array.isArray(report.findings))
-    throw new Error("Missing or invalid structured Claude review.");
-  const inline = comments(report.findings);
-  await checkRevision(pr, api);
-  await api(reviewPath(pr) + "/reviews", {
-    commit_id: pr.head.sha,
-    event: "COMMENT",
-    comments: inline,
-    body:
-      marker(pr) +
-      "\nClaude review — " +
-      (inline.length ? inline.length + " inline finding(s)." : "No actionable findings."),
-  });
-}
-
-export function writeDiff(diff) {
-  const delimiter = "review_" + randomUUID();
-  if (diff.split(/\r?\n/).includes(delimiter)) throw new Error("Invalid diff delimiter");
-  appendFileSync(
-    process.env.GITHUB_OUTPUT,
-    "diff<<" + delimiter + "\n" + diff + "\n" + delimiter + "\n",
-  );
+  // Public IDs and SHAs only, never source or credentials.
+  return {
+    base: pr.base.sha,
+    head: pr.head.sha,
+    number: pr.number,
+    outcome,
+    comments: posted.map((c) => c.id),
+  };
 }
 
 async function main() {
@@ -158,16 +231,43 @@ async function main() {
     return ["admin", "maintain", "write"].includes(permission);
   });
   if (process.argv[2] === "policy") {
-    const skip = reason || ((await alreadyReviewed(pr)) ? "exact revision already reviewed" : null);
+    const prior = reason ? null : await knownReviewOutcome(pr);
+    const skip =
+      reason ||
+      (prior ? "exact revision already completed (" + prior + ")" : null) ||
+      ((await reviewerOnlyChange(pr, sender))
+        ? "reviewer-only workflow update; maintainer review required before App OIDC can use it"
+        : null);
     console.log(skip ? "Skipping Claude review: " + skip : "Eligible for review");
     appendFileSync(process.env.GITHUB_OUTPUT, "decision=" + (skip ? "skip" : "review") + "\n");
   } else {
     if (reason) throw new Error("Review eligibility changed: " + reason);
-    if (process.argv[2] === "prepare") {
-      writeDiff(await prepare(pr));
-    } else if (process.argv[2] === "publish") {
-      if (!process.env.CLAUDE_RESULT) throw new Error("Claude did not return structured output.");
-      await publish(pr, JSON.parse(process.env.CLAUDE_RESULT));
+    const snapshotPath = join(process.env.RUNNER_TEMP, "website-claude-before.json");
+    if (process.argv[2] === "snapshot") {
+      writeFileSync(snapshotPath, JSON.stringify(await snapshot(pr)), { mode: 0o600 });
+    } else if (process.argv[2] === "verify") {
+      if (process.env.CLAUDE_CONCLUSION !== "success")
+        throw new Error(
+          "Claude subscription review did not complete. Check the App installation/workflow validation and authentication logs.",
+        );
+      const result = process.env.CLAUDE_RESULT ? JSON.parse(process.env.CLAUDE_RESULT) : null;
+      const receipt = await verify(pr, JSON.parse(readFileSync(snapshotPath)), github, result);
+      const message =
+        receipt.outcome === "reviewed"
+          ? "Official Claude feedback verified."
+          : "Official plugin reported intentional skip (" +
+            receipt.outcome +
+            "); no new review claimed.";
+      console.log(message);
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, message + "\n");
+      writeFileSync(
+        join(process.env.RUNNER_TEMP, "website-claude-receipt.json"),
+        JSON.stringify(receipt),
+      );
+      appendFileSync(
+        process.env.GITHUB_OUTPUT,
+        "name=" + receiptName(pr, receipt.outcome) + "\noutcome=" + receipt.outcome + "\n",
+      );
     } else {
       throw new Error("Unknown review operation");
     }
