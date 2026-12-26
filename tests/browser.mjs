@@ -265,11 +265,13 @@ test("idle exits do not extend sessions, and withdrawal in another tab stops tra
   await t.waitFor(() => assert.equal(events("$pageview").length, 1));
   const entry = events("$pageview")[0].properties;
   await page.clock.fastForward(31 * 60 * 1000);
+  await page.evaluate(() => window.dispatchEvent(new ErrorEvent("error")));
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
   await page.goto(siteOrigin + "/privacy");
   await t.waitFor(() => assert.equal(events("$pageview").length, 2));
   const next = events("$pageview")[1].properties;
   assert.equal(events("$pageleave").length, 0);
+  assert.equal(events("$exception").length, 0);
   assert.equal(next.distinct_id, entry.distinct_id);
   assert.notEqual(next.$session_id, entry.$session_id);
   assert.equal(next.campaign, "none");
@@ -285,5 +287,195 @@ test("idle exits do not extend sessions, and withdrawal in another tab stops tra
   await page.waitForURL("https://apps.apple.com/**");
   assert.equal(requests.length, afterOptOut);
   assert.equal(events("website_app_store_click").length, 0);
+  await c.close();
+});
+
+test("internal and test visits stay silent across pages without changing browser consent", async (t) => {
+  const b = await launch(t);
+  const { context: c, requests, events } = await context(b);
+  const first = await c.newPage();
+  await first.goto(siteOrigin);
+  await first.getByRole("button", { name: "Allow analytics", exact: true }).click();
+  await t.waitFor(() => assert.equal(events("website_page_view").length, 1));
+  const visit = await first.evaluate(() => sessionStorage.getItem("ledger-website-visit-v1"));
+  for (const query of [
+    "analytics=internal",
+    "utm_campaign=chatgpt-test-campaign",
+    "utm_campaign=chatgpt_test_campaign",
+    "utm_campaign=launch&utm_campaign=ChatGPT+Test+Campaign",
+    "stored-test",
+  ]) {
+    const page = await c.newPage();
+    const prior = JSON.parse(visit);
+    if (query === "stored-test") prior.attribution.campaign = "chatgpt-test-campaign";
+    await page.addInitScript((state) => {
+      if (location.search) sessionStorage.setItem("ledger-website-visit-v1", state);
+    }, JSON.stringify(prior));
+    const before = requests.length;
+    await page.goto(siteOrigin + "/?" + query);
+    await page.evaluate(() => window.dispatchEvent(new ErrorEvent("error")));
+    assert.equal(
+      await page.evaluate(() => sessionStorage.getItem("ledger-website-visit-v1")),
+      null,
+    );
+    await page.getByRole("button", { name: "Analytics choices" }).click();
+    await page.getByText(/Analytics is off in this tab/).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Allow analytics" }).count(), 0);
+    assert.equal(
+      await page.evaluate(() =>
+        performance
+          .getEntriesByType("resource")
+          .some((entry) => /module.no-external-|web-vitals-/.test(entry.name)),
+      ),
+      false,
+    );
+    await page.locator('[data-app-store="nav"]').click();
+    await page.waitForURL("https://apps.apple.com/**");
+    assert.equal(requests.length, before, query);
+    await page.close();
+  }
+  const regular = await c.newPage();
+  await regular.goto(siteOrigin + "/?utm_source=chatgpt&utm_campaign=ledger-chatgpt-ads");
+  await t.waitFor(() => assert.equal(events("$pageview").length, 2));
+  assert.equal(events("$pageview")[1].properties.campaign, "ledger-chatgpt-ads");
+  assert.equal(events("website_app_store_click").length, 0);
+  const internal = await c.newPage();
+  await internal.goto(siteOrigin + "/privacy?analytics=internal#analytics");
+  await internal.getByRole("button", { name: "Turn off analytics" }).click();
+  const other = await c.newPage();
+  await other.goto(siteOrigin + "/privacy");
+  await other.getByText("Analytics is off.", { exact: true }).waitFor();
+  assert.equal(events("$pageview").length, 2);
+  await c.close();
+});
+
+test("an older grant needs renewed consent and an older refusal stays in force", async (t) => {
+  const b = await launch(t);
+  const { context: c, requests } = await context(b);
+  const page = await c.newPage();
+  await page.goto(siteOrigin + "/privacy");
+  await page.evaluate(() => {
+    localStorage.setItem("ledger-website-analytics-v1", "granted");
+    sessionStorage.setItem("ledger-website-visit-v1", "stale");
+  });
+  await page.reload();
+  await page.locator("[data-consent-banner]:visible").waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("ledger-website-visit-v1")), null);
+  await page.evaluate(() => localStorage.setItem("ledger-website-analytics-v1", "declined"));
+  await page.reload();
+  await page.getByText("Analytics is off.", { exact: true }).waitFor();
+  assert.equal(await page.locator("[data-consent-banner]").isVisible(), false);
+  assert.equal(requests.length, 0);
+  await c.close();
+});
+
+test("consent limits native Core Web Vitals and redacted exceptions", async (t) => {
+  const b = await launch(t);
+  const { context: c, requests, events } = await context(b);
+  const page = await c.newPage();
+  const diagnostics = () =>
+    page.evaluate(() => {
+      const error = new TypeError("secret@example.com");
+      error.stack = "secret-stack";
+      window.dispatchEvent(
+        new ErrorEvent("error", {
+          error,
+          message: error.message,
+          filename: location.origin + "/assets/analytics.js?secret=token",
+          lineno: 7,
+          colno: 11,
+        }),
+      );
+      window.dispatchEvent(
+        new PromiseRejectionEvent("unhandledrejection", {
+          promise: Promise.resolve(),
+          reason: new Error("secret-rejection"),
+        }),
+      );
+    });
+  const hide = () =>
+    page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      delete document.visibilityState;
+    });
+  await page.goto(siteOrigin + "/privacy?secret=token");
+  await page.waitForFunction(
+    () => performance.getEntriesByName("first-contentful-paint").length > 0,
+  );
+  await diagnostics();
+  assert.equal(requests.length, 0);
+  const loadedVitals = () =>
+    page.evaluate(() =>
+      performance
+        .getEntriesByType("resource")
+        .some((entry) => entry.name.includes("/assets/web-vitals-")),
+    );
+  assert.equal(await loadedVitals(), false);
+  await page.locator('[data-consent-banner] [data-consent-choice="accept"]').click();
+  await t.waitFor(async () => {
+    assert.equal(events("$pageview").length, 1);
+    assert.equal(await loadedVitals(), true);
+  });
+  await diagnostics();
+  await diagnostics();
+  await t.waitFor(() => assert.equal(events("$exception").length, 2));
+
+  // Trigger an interaction above web-vitals' 40 ms threshold. Wait for real
+  // Event Timing entries before flushing final metrics, independent of CI speed.
+  await page.evaluate(() => {
+    const target = document.querySelector("h1");
+    const observer = new PerformanceObserver((list) => {
+      if (
+        list
+          .getEntries()
+          .some((entry) => entry.target === target && entry.interactionId && entry.duration >= 40)
+      ) {
+        observer.disconnect();
+        window.clickMeasured = true;
+      }
+    });
+    observer.observe({ type: "event", durationThreshold: 40 });
+    target.addEventListener("click", () => {
+      target.textContent = "secret-heading";
+      const end = performance.now() + 80;
+      while (performance.now() < end) {
+        /* Deliberately delay this paint. */
+      }
+    });
+  });
+  await page.locator("h1").click();
+  await page.waitForFunction(() => window.clickMeasured);
+  await hide();
+  await t.waitFor(() => assert.equal(events("$web_vitals").length, 3));
+  const metrics = Object.assign({}, ...events("$web_vitals").map((e) => e.properties));
+  assert.ok(metrics.$web_vitals_LCP_value > 0);
+  assert.ok(metrics.$web_vitals_INP_value >= 40);
+  assert.ok(metrics.$web_vitals_CLS_value >= 0);
+  const exceptions = Object.fromEntries(
+    events("$exception").map(({ properties: p }) => [p.error_kind, p.$exception_list[0]]),
+  );
+  assert.equal(exceptions.runtime.type, "TypeError");
+  assert.equal(exceptions.runtime.value, "Uncaught website error");
+  assert.equal(exceptions.runtime.stacktrace.frames[0].filename, "/assets/analytics.js");
+  assert.equal(exceptions.rejection.value, "Unhandled promise rejection");
+  assert.doesNotMatch(
+    JSON.stringify(events()),
+    /secret|\$web_vitals_\w+_event|\$elements|\$el_text/,
+  );
+  assert.equal(events("$exception").length, 2, "repeated failures are deduplicated");
+
+  // Start a fresh measurement and withdraw before final metrics flush.
+  await page.reload();
+  await t.waitFor(async () => {
+    assert.equal(events("website_page_view").length, 2);
+    assert.equal(await loadedVitals(), true);
+  });
+  await page.getByRole("button", { name: "Turn off analytics" }).click();
+  await diagnostics();
+  await hide();
+  await page.waitForLoadState("networkidle");
+  assert.equal(events("$exception").length, 2);
+  assert.equal(events("$web_vitals").length, 3);
   await c.close();
 });
