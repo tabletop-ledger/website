@@ -1,8 +1,13 @@
 import { getAttribution, pagePath } from "./attribution.mjs";
+import { sanitizeError, startErrors } from "./errors.mjs";
 import { activeSession, restoreVisit } from "./visit.mjs";
+import { sanitizeVitals, startVitals } from "./vitals.mjs";
 
 const CONSENT = "ledger-website-analytics-v1";
+const GRANT = "granted-v2";
 const SESSION = "ledger-website-visit-v1";
+const EXCLUDED = "ledger-website-excluded";
+const TEST_CAMPAIGNS = new Set(["chatgpt-test-campaign", "chatgpt_test_campaign"]);
 const canonicalHost = /^(www\.)?tabletopledger\.com$/;
 const token = document.documentElement.dataset.posthogToken;
 const allowed = canonicalHost.test(location.hostname) && !!token;
@@ -13,11 +18,16 @@ const POSITIONS = new Set(["nav", "hero", "sample", "features", "guide", "footer
 const EVENTS = new Set([
   "$pageview",
   "$pageleave",
+  "$web_vitals",
+  "$exception",
   "website_page_view",
   "website_app_store_click",
   "$autocapture",
 ]);
-let choice = safeRead("localStorage", CONSENT),
+let choice = readChoice(),
+  excluded = excludeTab(),
+  stopVitals,
+  stopErrors,
   sdk,
   loading = false,
   visit,
@@ -44,29 +54,56 @@ function safeRemove(store, key) {
     /* Storage may be blocked by browser privacy settings. */
   }
 }
-function getVisit() {
-  let stored;
+function readChoice() {
+  // Keep earlier refusals. An earlier grant did not cover diagnostics.
+  const saved = safeRead("localStorage", CONSENT);
+  return saved === GRANT ? "granted" : saved === "declined" ? "declined" : null;
+}
+function storedVisit() {
   try {
-    stored = JSON.parse(safeRead("sessionStorage", SESSION) || "null");
+    return JSON.parse(safeRead("sessionStorage", SESSION) || "null");
   } catch {
     // Ignore malformed tab state.
+    return null;
   }
-  return restoreVisit(stored, getAttribution(location.href, document.referrer));
+}
+function excludeTab() {
+  if (safeRead("sessionStorage", EXCLUDED) === "1") return true;
+  const params = new URLSearchParams(location.search);
+  // Check the URL independently of first-touch attribution, even in a returning tab.
+  if (
+    !params.getAll("analytics").includes("internal") &&
+    !params
+      .getAll("utm_campaign")
+      .some((value) => TEST_CAMPAIGNS.has(value.trim().toLowerCase().replace(/\s+/g, "-"))) &&
+    !TEST_CAMPAIGNS.has(storedVisit()?.attribution?.campaign)
+  )
+    return false;
+  safeSet("sessionStorage", EXCLUDED, "1");
+  return true;
+}
+function enabled() {
+  return allowed && !excluded && choice === "granted";
 }
 function update() {
-  if (choices) choices.hidden = choice === "granted" || choice === "declined";
-  if (controls) controls.hidden = false;
+  if (choices) choices.hidden = excluded || choice === "granted" || choice === "declined";
+  if (controls) {
+    controls.hidden = false;
+    controls.querySelector('[data-consent-choice="accept"]').hidden = excluded;
+  }
   if (status)
     status.textContent =
-      choice === "granted"
-        ? "Analytics is allowed for this browser."
-        : choice === "declined"
-          ? "Analytics is off."
-          : "Analytics is off until you choose to allow it.";
+      excluded && choice !== "declined"
+        ? "Analytics is off in this tab. Select Turn off analytics to exclude future visits in this browser."
+        : choice === "granted"
+          ? "Analytics is allowed for this browser."
+          : choice === "declined"
+            ? "Analytics is off."
+            : "Analytics is off until you choose to allow it.";
 }
 
 function sanitizedEvent(event) {
-  if (!event || choice !== "granted" || !visit || !EVENTS.has(event.event)) return null;
+  if (!event || !enabled() || !visit || !EVENTS.has(event.event)) return null;
   const name = event.event;
   const isClick = name === "website_app_store_click" || name === "$autocapture";
   const props = event.properties;
@@ -78,13 +115,20 @@ function sanitizedEvent(event) {
     viewing = false;
     if (!props.$prev_pageview_id || !sessionId || sessionId !== activeSession(visit)) return null;
   }
-  if (visit.sessionId && sessionId !== visit.sessionId) {
-    // A click in a tab left open past the idle limit starts without the old campaign.
-    visit.attribution = getAttribution(location.origin + location.pathname, "");
+  let diagnostics;
+  if (name === "$web_vitals" || name === "$exception") {
+    if (!sessionId || sessionId !== activeSession(visit)) return null;
+    diagnostics = name === "$web_vitals" ? sanitizeVitals(props) : sanitizeError(props);
+    if (!diagnostics) return null;
+  } else {
+    if (visit.sessionId && sessionId !== visit.sessionId) {
+      // A click in a tab left open past the idle limit starts without the old campaign.
+      visit.attribution = getAttribution(location.origin + location.pathname, "");
+    }
+    visit.sessionId = sessionId;
+    visit.lastActivity = Date.now();
+    safeSet("sessionStorage", SESSION, JSON.stringify(visit));
   }
-  visit.sessionId = sessionId;
-  visit.lastActivity = Date.now();
-  safeSet("sessionStorage", SESSION, JSON.stringify(visit));
 
   // Rebuild from the allowlist, including on unload. Never spread SDK properties.
   const path = pagePath(location.pathname);
@@ -94,6 +138,7 @@ function sanitizedEvent(event) {
     site: "tabletopledger.com",
     page_path: path,
     ...visit.attribution,
+    ...diagnostics,
     distinct_id: visit.id,
     $session_id: sessionId,
     $pageview_id: props.$pageview_id,
@@ -121,12 +166,12 @@ function sanitizedEvent(event) {
 }
 
 async function enable() {
-  if (!allowed || choice !== "granted" || loading || viewing) return;
+  if (!enabled() || loading || viewing) return;
   loading = true;
   try {
     const { default: posthog } = await import("posthog-js/dist/module.no-external");
-    if (choice !== "granted") return;
-    visit = getVisit();
+    if (!enabled()) return;
+    visit = restoreVisit(storedVisit(), getAttribution(location.href, document.referrer));
     const bootstrap = { distinctID: visit.id, isIdentifiedID: false, sessionID: visit.sessionId };
     if (sdk) {
       // A restored document may have an older session or pre-withdrawal identity.
@@ -135,6 +180,8 @@ async function enable() {
       posthog.init(token, {
         api_host: "https://us.i.posthog.com",
         autocapture: false,
+        capture_exceptions: false,
+        capture_performance: false,
         capture_pageview: false,
         capture_pageleave: true,
         disable_session_recording: true,
@@ -164,6 +211,19 @@ async function enable() {
     sdk.capture("$pageview", {}, { send_instantly: true });
     // Keep existing Product Analytics insights and their historical series intact.
     sdk.capture("website_page_view", {}, { send_instantly: true });
+    stopErrors = startErrors((properties) => {
+      if (!viewing || !enabled() || !visit || !activeSession(visit)) return;
+      // Supply a synthetic exception to the native API. Never forward the original error.
+      sdk.captureException(new Error("Website error"), {
+        ...properties,
+        ...sanitizeError(properties),
+      });
+    });
+    stopVitals = startVitals((properties) => {
+      // A final measurement can arrive just after the SDK's exit handler.
+      if (!enabled() || !visit || !activeSession(visit)) return;
+      sdk.capture("$web_vitals", properties, { send_instantly: true, transport: "sendBeacon" });
+    });
   } catch (error) {
     viewing = false;
     console.warn("Ledger analytics unavailable", error);
@@ -173,13 +233,15 @@ async function enable() {
 }
 function stop() {
   viewing = false;
+  stopErrors?.();
+  stopVitals?.();
   visit = null;
   safeRemove("sessionStorage", SESSION);
-  sdk?.opt_out_capturing();
+  if (!excluded) sdk?.opt_out_capturing();
 }
 function grant() {
   choice = "granted";
-  safeSet("localStorage", CONSENT, choice);
+  safeSet("localStorage", CONSENT, GRANT);
   update();
   enable();
 }
@@ -195,6 +257,10 @@ for (const button of document.querySelectorAll("[data-consent-choice]"))
   );
 for (const button of document.querySelectorAll("[data-reset-consent]"))
   button.addEventListener("click", () => {
+    if (excluded) {
+      location.assign("/privacy#analytics");
+      return;
+    }
     choice = null;
     safeRemove("localStorage", CONSENT);
     stop();
@@ -204,7 +270,7 @@ for (const button of document.querySelectorAll("[data-reset-consent]"))
   });
 for (const anchor of document.querySelectorAll("[data-app-store]"))
   anchor.addEventListener("click", () => {
-    if (!viewing || choice !== "granted") return;
+    if (!viewing || !enabled()) return;
     const click = { cta_position: anchor.dataset.appStore };
     const options = { transport: "sendBeacon", send_instantly: true };
     sdk.capture("website_app_store_click", click, options);
@@ -213,19 +279,24 @@ for (const anchor of document.querySelectorAll("[data-app-store]"))
     sdk.capture("$autocapture", click, options);
   });
 window.addEventListener("storage", (event) => {
-  if ((event.key === CONSENT || event.key === null) && event.newValue !== "granted") {
-    choice = event.newValue;
+  if ((event.key === CONSENT || event.key === null) && event.newValue !== GRANT) {
+    choice = readChoice();
     stop();
     update();
   }
 });
+window.addEventListener("pagehide", () => {
+  stopErrors?.();
+});
 window.addEventListener("pageshow", (event) => {
   if (!event.persisted) return;
   // Storage events may have been missed while in the back/forward cache.
-  choice = safeRead("localStorage", CONSENT);
+  choice = readChoice();
+  excluded = excluded || excludeTab();
   update();
-  if (choice === "granted") enable();
+  if (enabled()) enable();
   else stop();
 });
 update();
-if (choice === "granted") enable();
+if (enabled()) enable();
+else safeRemove("sessionStorage", SESSION);

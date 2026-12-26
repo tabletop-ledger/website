@@ -62,7 +62,7 @@ ESLint and Prettier cover browser, Node, catalog and test sources (JS, MJS and T
 
 ## Analytics and attribution
 
-The build embeds a public PostHog project token. Override it with `POSTHOG_PROJECT_TOKEN` if needed. Never put personal API keys or admin secrets in the website. The browser imports the SDK only after opt-in on `tabletopledger.com` or `www.tabletopledger.com`. Previews and local development stay silent. The footer lets visitors withdraw consent and clear their tab state.
+The build embeds a public PostHog project token. Override it with `POSTHOG_PROJECT_TOKEN` if needed. Never put personal API keys or admin secrets in the website. The browser imports the SDK only after opt-in on `tabletopledger.com` or `www.tabletopledger.com`. Previews and local development stay silent. The footer lets visitors withdraw consent and clear their tab state. The expanded analytics notice asks previous opt-ins to choose again. Earlier refusals still apply.
 
 | Event | Purpose |
 | --- | --- |
@@ -71,8 +71,24 @@ The build embeds a public PostHog project token. Override it with `POSTHOG_PROJE
 | `website_page_view` | Compatibility with the existing Website acquisition dashboard |
 | `website_app_store_click` | Outbound App Store click with an allowlisted `cta_position` |
 | `$autocapture` | A click signal only for that same App Store action so a fast conversion is treated as engagement |
+| `$web_vitals` | A numeric LCP, INP or CLS measurement for a consented visit |
+| `$exception` | A grouped script error, unhandled rejection or same-origin resource failure |
 
 Use **one** view series and **one** click series per report. The native events and compatibility events describe the same actions. The App Store Connect campaign `Ledger Website` reports downloads separately, subject to Apple's thresholds and reporting delay. Clicks alone cannot establish installs. Override the outbound URL with `APP_STORE_CAMPAIGN_URL` only for a valid Apple link for this app.
+
+### Website reporting
+
+The PostHog goal **Website · App Store click** counts `website_app_store_click` with `site = tabletopledger.com`, excluding the two test campaigns below. The Website acquisition reports apply the same filters. Use the goal for click intent. Compare the resulting funnel with aggregate App Store Connect downloads separately.
+
+For internal use, start at [analytics choices](https://tabletopledger.com/privacy?analytics=internal#analytics). The link silences the tab. Select **Turn off analytics** to keep this browser excluded across visits. Repeat on other devices or profiles. No account or IP lookup is used. Untagged internal visits with consent can still count.
+
+For QA, append `?analytics=internal`, `?utm_campaign=chatgpt-test-campaign` or `?utm_campaign=chatgpt_test_campaign` to the first URL. These visits skip the SDK, including on later pages in the same tab when session storage is available. This does not change the browser's saved choice. Regular ChatGPT referrals and ad campaigns still qualify. App Store links still go to Apple, so use the intercepted browser tests to avoid generating campaign traffic.
+
+### Performance and errors
+
+After opt-in, `web-vitals` reads the browser's performance entries, which may include the initial load. LCP measures when the largest visible content appears, INP measures response time after interactions, and CLS measures unexpected layout movement. LCP and INP use milliseconds. CLS is a unitless score. Missing readings are omitted. Browser support, interaction and page visibility affect availability. Compare the 75th percentile per page once there are enough observations. After withdrawal, measurements resume only on the next document with consent.
+
+Filter Error Tracking on `site = tabletopledger.com`. The site reports up to five distinct failure groups per view. It sends fixed descriptions, known error classes and resource categories. Only the known analytics entry script can contribute a line and column. No original messages, arbitrary file names, raw stacks, DOM elements, form contents or promise rejection values leave the browser. Failures before opt-in or before the analytics code starts cannot be observed. Click tracking cannot tell whether the App Store opened successfully.
 
 ### What the weekly digest measures
 
@@ -82,8 +98,8 @@ By default a [bounce](https://posthog.com/docs/web-analytics/dashboard#bounce-ra
 
 ### Verify after deployment
 
-1. Confirm a fresh visit, decline and navigation send no PostHog requests. Use a separate consented tab for an approved test with `?utm_source=chatgpt&utm_medium=ai&utm_campaign=chatgpt-test-campaign`. Keep test traffic separate when analyzing campaigns.
-2. In PostHog Activity, filter on `site = tabletopledger.com` and the test campaign. Navigate between two pages, then follow an App Store link. Check for one native view per page, matching leave IDs and durations, one outbound click and a click signal sharing the same session. Verify the clean paths and bounded attribution. Withdraw consent and check that no more events leave the tab.
+1. Run `npm run browser` for positive checks with real browser measurements, synthetic errors, and intercepted ingestion and App Store navigation. Confirm in production that visits without consent, declined visits and tagged QA tabs produce no PostHog requests. No live conversion is required.
+2. In PostHog Activity, filter on `site = tabletopledger.com` for genuine consented traffic. Check for a native and custom view per page, matching exit IDs, and one outbound event plus a click signal per App Store click. Inspect available `$web_vitals` values and `$exception` groups. Check that paths and attribution stay bounded. A quiet site can legitimately have no error reports.
 3. Compare a full post-deployment week of native views with the existing custom view series over identical UTC dates. Check Web Analytics sessions, entry paths, bounce rate and duration. The weekly digest uses seven completed project days. Historical custom views are not backfilled. The digest is project-wide, so check for other sources of session-bearing `$screen` or `$pageview` events if totals diverge.
 
 ## Authenticated app catalog
