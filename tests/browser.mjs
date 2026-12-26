@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import assert from "node:assert/strict";
-import { paths } from "../src/content.mjs";
+import { paths, siteOrigin } from "../src/content.mjs";
 import { test } from "node:test";
 async function launch(t) {
   const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -22,22 +22,20 @@ const types = {
   ".xml": "application/xml",
   ".txt": "text/plain",
 };
-const results = [];
 async function context(b, opts = {}) {
   const c = await b.newContext({
     userAgent:
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     ...opts,
   });
-  await c.addInitScript(() => {
-    window.__testBeacons = [];
-    navigator.sendBeacon = (url, data) => {
-      Promise.resolve(data instanceof Blob ? data.text() : String(data)).then((body) =>
-        window.__testBeacons.push({ url, body }),
-      );
-      return true;
-    };
-  });
+  // Chromium can outlive the document when flushing a beacon. Keep even those
+  // requests off production, and let the browser use its real sendBeacon.
+  const bundle = (await readFile("dist/assets/analytics.js", "utf8")).replace(
+    'api_host:"https://us.i.posthog.com"',
+    'opt_out_useragent_filter:true,api_host:"https://ingest.test"',
+  );
+  assert.ok(bundle.includes("https://ingest.test"));
+  const requests = [];
   await c.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.hostname === "tabletopledger.com") {
@@ -47,26 +45,15 @@ async function context(b, opts = {}) {
         await route.fulfill({
           status: 200,
           contentType: types[extname(p)] || "application/octet-stream",
-          body:
-            p === "/assets/analytics.js"
-              ? Buffer.from(
-                  (await readFile("dist" + p, "utf8")).replace(
-                    /api_host:.*?posthog.com./,
-                    "opt_out_useragent_filter:true,api_host:" +
-                      JSON.stringify("https://us.i.posthog.com"),
-                  ),
-                )
-              : await readFile("dist" + p),
+          body: p === "/assets/analytics.js" ? bundle : await readFile("dist" + p),
         });
       } catch {
         await route.fulfill({ status: 404, body: "not found" });
       }
-    } else if (url.hostname === "posthog.com" || url.hostname.endsWith(".posthog.com")) {
-      results.push({
-        path: url.pathname,
-        body: route.request().postData(),
-        method: route.request().method(),
-      });
+    } else if (url.hostname === "apps.apple.com") {
+      await route.fulfill({ contentType: "text/html", body: "<title>App Store</title>" });
+    } else if (url.hostname === "ingest.test") {
+      requests.push(route.request());
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -75,21 +62,36 @@ async function context(b, opts = {}) {
       });
     } else await route.abort();
   });
-  return c;
+  const events = (name) =>
+    requests
+      .filter((r) => r.method() === "POST")
+      .flatMap((r) => {
+        const body =
+          new URL(r.url()).searchParams.get("compression") === "base64"
+            ? Buffer.from(r.postData(), "base64").toString("utf8")
+            : r.postData();
+        return JSON.parse(body).batch;
+      })
+      .filter((e) => !name || e.event === name);
+  return { context: c, requests, events };
 }
 test("desktop consent, attribution, withdrawal and page integrity", async (t) => {
   const b = await launch(t);
-  const d = await context(b, { viewport: { width: 1440, height: 1000 } }),
-    page = await d.newPage();
+  const {
+    context: d,
+    requests,
+    events,
+  } = await context(b, { viewport: { width: 1440, height: 1000 } });
+  const page = await d.newPage();
   const errs = [];
   page.on("pageerror", (e) => errs.push(e.message));
   await page.goto(
-    "https://tabletopledger.com/?utm_source=chatgpt&utm_medium=ai&utm_campaign=ledger-website&email=secret@example.com",
+    "https://tabletopledger.com/?utm_source=chatgpt&utm_medium=ai&utm_campaign=ledger-website&email=secret@example.com#private-anchor",
     { referer: "https://chatgpt.com/c/private-conversation" },
   );
   await page.waitForSelector("[data-consent-banner]:visible");
   await page.waitForTimeout(500);
-  assert.equal(results.length, 0, "no SDK traffic before consent");
+  assert.equal(requests.length, 0, "no SDK traffic before consent");
   await page.evaluate(async () => {
     await Promise.all(
       [...document.images].map((i) => {
@@ -101,59 +103,90 @@ test("desktop consent, attribution, withdrawal and page integrity", async (t) =>
   await page.screenshot({ path: "/tmp/ledger-website-desktop.png", fullPage: true });
   await page.screenshot({ path: "/tmp/ledger-website-desktop-top.png" });
   await page.getByRole("button", { name: "Allow analytics", exact: true }).click();
-  await page.waitForTimeout(3000);
-  console.log(
-    "intercepted requests after opt-in:",
-    results.map((x) => x.path),
+  const waitForViews = (count) =>
+    t.waitFor(() => {
+      assert.equal(events("$pageview").length, count);
+      assert.equal(events("website_page_view").length, count);
+    });
+  await waitForViews(1);
+  const entry = events("$pageview")[0].properties;
+  assert.match(
+    entry.$session_id,
+    /^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i,
   );
-  assert.ok(
-    results.some((x) => x.body?.includes("website_page_view")),
-    "page event captured",
-  );
-  const body = results.map((x) => x.body || "").join("\n");
-  assert.ok(
-    !body.includes("secret@example.com") && !body.includes("private-conversation"),
-    "private attribution not transmitted",
-  );
-  assert.ok(body.includes("ledger-website"), "recognized campaign present");
-  await page
-    .locator('[data-app-store="hero"]')
-    .evaluate((a) => a.addEventListener("click", (e) => e.preventDefault()));
+  assert.ok(entry.distinct_id && entry.$pageview_id);
+  assert.equal(entry.$current_url, siteOrigin + "/");
+  assert.equal(events("$autocapture").length, 0);
+
+  // Playwright disables the back-forward cache. Simulate its lifecycle while
+  // the page is still attached so the browser's exit beacon is observable.
+  const transition = (name) =>
+    page.evaluate((type) => {
+      window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+    }, name);
+  await transition("pagehide");
+  await transition("pagehide");
+  await t.waitFor(() => assert.equal(events("$pageleave").length, 1));
+  const leave = events("$pageleave")[0].properties;
+  assert.equal(leave.$pageview_id, entry.$pageview_id);
+  assert.equal(leave.$prev_pageview_id, entry.$pageview_id);
+  assert.equal(leave.$prev_pageview_pathname, "/");
+  assert.ok(Number.isFinite(leave.$prev_pageview_duration) && leave.$prev_pageview_duration >= 0);
+  await transition("pageshow");
+  await waitForViews(2);
+  assert.notEqual(events("$pageview")[1].properties.$pageview_id, entry.$pageview_id);
+  assert.equal(events("$pageleave").length, 1);
+
   await page.locator('[data-app-store="hero"]').click();
-  await page.waitForTimeout(900);
-  const beacons = (await page.evaluate(() => window.__testBeacons)).map((x) => ({
-    ...x,
-    body: x.url.includes("compression=base64")
-      ? Buffer.from(x.body, "base64").toString("utf8")
-      : x.body,
-  }));
-  assert.ok(
-    [...results, ...beacons].some((x) => x.body?.includes("website_app_store_click")),
-    "outbound click captured",
+  await page.waitForURL("https://apps.apple.com/**");
+  await t.waitFor(() => {
+    assert.equal(events("website_app_store_click").length, 1);
+    assert.equal(events("$autocapture").length, 1);
+  });
+  assert.equal(events("website_app_store_click")[0].properties.cta_position, "hero");
+  assert.equal(events("$autocapture")[0].properties.$event_type, "click");
+  assert.equal(events("$autocapture")[0].properties.cta_position, "hero");
+  await page.goto(siteOrigin + "/board-game-journal");
+  await waitForViews(3);
+  assert.equal(events("$pageview")[2].properties.$pathname, "/board-game-journal");
+  await page.goto(siteOrigin + "/privacy");
+  await waitForViews(4);
+  assert.equal(events("$autocapture").length, 1);
+  assert.equal(events("website_app_store_click").length, 1);
+  for (const { properties: props } of events()) {
+    assert.equal(props.$session_id, entry.$session_id);
+    assert.equal(props.distinct_id, entry.distinct_id);
+    assert.equal(props.campaign, "ledger-website");
+    assert.equal(props.utm_campaign, "ledger-website");
+    assert.equal(props.utm_source, "chatgpt");
+    assert.equal(props.utm_medium, "ai");
+    assert.equal(props.$referrer, "https://chatgpt.com/");
+    assert.equal(props.$referring_domain, "chatgpt.com");
+    assert.equal(props.$host, "tabletopledger.com");
+    assert.equal(props.$pathname, props.page_path);
+    assert.equal(props.$current_url, siteOrigin + props.page_path);
+    assert.equal(props.$process_person_profile, false);
+    assert.equal(props.$geoip_disable, true);
+  }
+  assert.doesNotMatch(
+    JSON.stringify(events()),
+    /secret@|private-conversation|private-anchor|\$elements|\$el_text|\$device_id/,
   );
-  const observed = JSON.parse(beacons[0].body).batch[0];
-  assert.equal(observed.properties.cta_position, "hero");
-  assert.equal(observed.properties.$process_person_profile, false);
-  const pageEvent = JSON.parse(results.find((x) => x.body?.includes("website_page_view")).body)
-    .batch[0];
-  assert.equal(observed.properties.distinct_id, pageEvent.properties.distinct_id);
-  assert.ok(!JSON.stringify(beacons).includes("secret@example.com"), "no sensitive data in beacon");
-  await page.goto("https://tabletopledger.com/board-game-journal");
-  await page.waitForTimeout(800);
-  assert.ok(
-    results.some(
-      (x) => x.body?.includes("board-game-journal") && x.body?.includes("ledger-website"),
-    ),
-    "campaign persists within a tab",
-  );
-  await page.goto("https://tabletopledger.com/privacy");
-  await page.waitForTimeout(700);
-  await page.getByRole("button", { name: "Turn off analytics" }).click();
+  const turnOff = page.getByRole("button", { name: "Turn off analytics" });
+  await turnOff.click();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("ledger-website-visit-v1")), null);
+  const off = requests.length;
+  await transition("pagehide");
+  await transition("pageshow");
   await page.waitForTimeout(300);
-  const count = results.length;
-  await page.goto("https://tabletopledger.com/");
-  await page.waitForTimeout(600);
-  assert.equal(results.length, count, "no post-optout traffic");
+  assert.equal(requests.length, off, "no exit or restore telemetry after withdrawal");
+  await page.locator('[data-privacy-controls] [data-consent-choice="accept"]').click();
+  await waitForViews(5);
+  const renewed = events("$pageview").at(-1).properties;
+  assert.notEqual(renewed.distinct_id, entry.distinct_id);
+  assert.notEqual(renewed.$session_id, entry.$session_id);
+  await turnOff.click();
+  const count = requests.length;
   for (const path of paths) {
     await page.goto("https://tabletopledger.com" + path);
     assert.equal(await page.locator("h1").count(), 1);
@@ -177,13 +210,14 @@ test("desktop consent, attribution, withdrawal and page integrity", async (t) =>
       "missing image " + path,
     );
   }
+  assert.equal(requests.length, count, "no post-optout traffic");
   assert.deepEqual(errs, []);
   await d.close();
 });
 
 test("mobile consent dismissal and page layout", async (t) => {
   const b = await launch(t);
-  const m = await context(b, {
+  const { context: m, requests } = await context(b, {
     viewport: { width: 390, height: 844 },
     isMobile: true,
     deviceScaleFactor: 1,
@@ -210,5 +244,39 @@ test("mobile consent dismissal and page layout", async (t) => {
       "mobile overflow " + path,
     );
   }
+  assert.equal(requests.length, 0, "declining analytics prevents all tracking");
   await m.close();
+});
+
+test("idle exits do not extend sessions, and withdrawal in another tab stops tracking", async (t) => {
+  const b = await launch(t);
+  const { context: c, requests, events } = await context(b);
+  const page = await c.newPage();
+  await page.clock.install();
+  await page.goto(siteOrigin + "/?utm_campaign=ledger-website");
+  await page.getByRole("button", { name: "Allow analytics", exact: true }).click();
+  await t.waitFor(() => assert.equal(events("$pageview").length, 1));
+  const entry = events("$pageview")[0].properties;
+  await page.clock.fastForward(31 * 60 * 1000);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+  await page.goto(siteOrigin + "/privacy");
+  await t.waitFor(() => assert.equal(events("$pageview").length, 2));
+  const next = events("$pageview")[1].properties;
+  assert.equal(events("$pageleave").length, 0);
+  assert.equal(next.distinct_id, entry.distinct_id);
+  assert.notEqual(next.$session_id, entry.$session_id);
+  assert.equal(next.campaign, "none");
+
+  const other = await c.newPage();
+  await other.goto(siteOrigin + "/privacy");
+  await t.waitFor(() => assert.equal(events("website_page_view").length, 3));
+  assert.notEqual(events("$pageview")[2].properties.distinct_id, entry.distinct_id);
+  await other.getByRole("button", { name: "Turn off analytics" }).click();
+  await page.getByText("Analytics is off.", { exact: true }).waitFor();
+  const afterOptOut = requests.length;
+  await page.locator('[data-app-store="nav"]').click();
+  await page.waitForURL("https://apps.apple.com/**");
+  assert.equal(requests.length, afterOptOut);
+  assert.equal(events("website_app_store_click").length, 0);
+  await c.close();
 });

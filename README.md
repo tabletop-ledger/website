@@ -62,26 +62,29 @@ ESLint and Prettier cover browser, Node, catalog and test sources (JS, MJS and T
 
 ## Analytics and attribution
 
-The public PostHog project ingestion token is embedded at build time; optionally override `POSTHOG_PROJECT_TOKEN`. Do **not** put personal PostHog API keys or admin secrets into the website. The SDK is imported only after the visitor opts in; it starts only on tabletopledger.com (including www), not previews or local development. Analytics is optional, with a visible decline and persistent choice, and a footer link to change that choice. No replay, auto-capture, person profiles or real identity. Site session storage contains a random per-tab pseudonym and narrow initial-attribution categories only after consent. GeoIP enrichment is disabled. Website and app identity are not joined.
+The build embeds a public PostHog project token. Override it with `POSTHOG_PROJECT_TOKEN` if needed. Never put personal API keys or admin secrets in the website. The browser imports the SDK only after opt-in on `tabletopledger.com` or `www.tabletopledger.com`. Previews and local development stay silent. The footer lets visitors withdraw consent and clear their tab state.
 
-Events:
-
-| Event | Meaning |
+| Event | Purpose |
 | --- | --- |
-| `website_page_view` | A consented visit to one of the website pages |
-| `website_app_store_click` | A consented click on an outbound App Store CTA |
+| `$pageview` | One native view per consented document or back/forward cache restoration |
+| `$pageleave` | SDK exit beacon carrying the matching pageview ID and elapsed seconds for an active session |
+| `website_page_view` | Compatibility with the existing Website acquisition dashboard |
+| `website_app_store_click` | Outbound App Store click with an allowlisted `cta_position` |
+| `$autocapture` | A click signal only for that same App Store action so a fast conversion is treated as engagement |
 
-Both contain `site` (tabletopledger.com), `page_path`, `landing_path`, `source`, `medium`, `campaign` and `referrer_host`. CTA clicks additionally contain `cta_position`. A narrow allowlist in `src/attribution.mjs` handles recognized channels and intentional campaign names; unknown values become bounded categories, not free text. Add new legitimate campaign names explicitly before publishing links. Example:
+Use **one** view series and **one** click series per report. The native events and compatibility events describe the same actions. The App Store Connect campaign `Ledger Website` reports downloads separately, subject to Apple's thresholds and reporting delay. Clicks alone cannot establish installs. Override the outbound URL with `APP_STORE_CAMPAIGN_URL` only for a valid Apple link for this app.
 
-```
-https://tabletopledger.com/board-game-journal?utm_source=reddit&utm_medium=social&utm_campaign=ledger-community-launch
-```
+### What the weekly digest measures
 
-No raw URL query, path from an arbitrary referrer, or custom identifiers are forwarded. A `before_send` allowlist discards unexpected events and properties. Event capture is separate from Apple aggregate download reporting, and anonymous per-tab activity is not person-level or cross-device attribution.
+PostHog groups consented events by the random tab visitor ID and the SDK's UUIDv7 session ID. We restore active sessions across full page loads using tab storage. Sessions expire after 30 minutes of inactivity or 24 hours total. A visitor represents a browser tab and can span multiple sessions. Opening a new tab or blocking storage can increase visitor counts. Session duration measures elapsed event time. Browsers can drop exit beacons, especially when the OS kills a background tab.
 
-The default outbound link uses the dedicated App Store Connect campaign `Ledger Website`. Override with `APP_STORE_CAMPAIGN_URL` only if the replacement is a valid Apple link for this app. Outbound clicks are **not installs**. Apple reports aggregate installs for the campaign subject to its privacy thresholds/delay. Never join those aggregates to individual website visits.
+By default a [bounce](https://posthog.com/docs/web-analytics/dashboard#bounce-rate) has one view, under ten seconds and no captured interaction. Only App Store clicks send the engagement signal. General DOM autocapture, replay, SDK persistence, person profiles and geographic enrichment stay disabled. The event allowlist rebuilds URLs from the site origin and known paths, and referrers from recognized domains. It drops query strings, fragments, element text, arbitrary attributes and full referrer paths. Add intentional campaign categories to `src/attribution.mjs` before publishing links.
 
-Recommended dashboard metrics: consented website pageviews by landing path; recognized traffic source/medium; unique visit IDs by source; distinct visits clicking through to the App Store (and rates); separate Apple campaign installs if available.
+### Verify after deployment
+
+1. Confirm a fresh visit, decline and navigation send no PostHog requests. Use a separate consented tab for an approved test with `?utm_source=chatgpt&utm_medium=ai&utm_campaign=chatgpt-test-campaign`. Keep test traffic separate when analyzing campaigns.
+2. In PostHog Activity, filter on `site = tabletopledger.com` and the test campaign. Navigate between two pages, then follow an App Store link. Check for one native view per page, matching leave IDs and durations, one outbound click and a click signal sharing the same session. Verify the clean paths and bounded attribution. Withdraw consent and check that no more events leave the tab.
+3. Compare a full post-deployment week of native views with the existing custom view series over identical UTC dates. Check Web Analytics sessions, entry paths, bounce rate and duration. The weekly digest uses seven completed project days. Historical custom views are not backfilled. The digest is project-wide, so check for other sources of session-bearing `$screen` or `$pageview` events if totals diverge.
 
 ## Authenticated app catalog
 
