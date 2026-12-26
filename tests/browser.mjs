@@ -30,11 +30,12 @@ async function context(b, opts = {}) {
   });
   // Chromium can outlive the document when flushing a beacon. Keep even those
   // requests off production, and let the browser use its real sendBeacon.
-  const bundle = (await readFile("dist/assets/analytics.js", "utf8")).replace(
+  const original = await readFile("dist/assets/analytics.js", "utf8");
+  const bundle = original.replace(
     'api_host:"https://us.i.posthog.com"',
     'opt_out_useragent_filter:true,api_host:"https://ingest.test"',
   );
-  assert.ok(bundle.includes("https://ingest.test"));
+  assert.notEqual(bundle, original, "replace production ingestion before serving test assets");
   const requests = [];
   await c.route("**/*", async (route) => {
     const url = new URL(route.request().url());
@@ -52,7 +53,7 @@ async function context(b, opts = {}) {
       }
     } else if (url.hostname === "apps.apple.com") {
       await route.fulfill({ contentType: "text/html", body: "<title>App Store</title>" });
-    } else if (url.hostname === "ingest.test") {
+    } else if (url.origin === "https://ingest.test") {
       requests.push(route.request());
       await route.fulfill({
         status: 200,
@@ -83,6 +84,7 @@ test("desktop consent, attribution, withdrawal and page integrity", async (t) =>
     events,
   } = await context(b, { viewport: { width: 1440, height: 1000 } });
   const page = await d.newPage();
+  await page.clock.install();
   const errs = [];
   page.on("pageerror", (e) => errs.push(e.message));
   await page.goto(
@@ -124,6 +126,7 @@ test("desktop consent, attribution, withdrawal and page integrity", async (t) =>
     page.evaluate((type) => {
       window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
     }, name);
+  await page.clock.fastForward(12_000);
   await transition("pagehide");
   await transition("pagehide");
   await t.waitFor(() => assert.equal(events("$pageleave").length, 1));
@@ -131,7 +134,11 @@ test("desktop consent, attribution, withdrawal and page integrity", async (t) =>
   assert.equal(leave.$pageview_id, entry.$pageview_id);
   assert.equal(leave.$prev_pageview_id, entry.$pageview_id);
   assert.equal(leave.$prev_pageview_pathname, "/");
-  assert.ok(Number.isFinite(leave.$prev_pageview_duration) && leave.$prev_pageview_duration >= 0);
+  const elapsed =
+    (Date.parse(events("$pageleave")[0].timestamp) - Date.parse(events("$pageview")[0].timestamp)) /
+    1000;
+  assert.ok(elapsed >= 12);
+  assert.equal(leave.$prev_pageview_duration, elapsed);
   await transition("pageshow");
   await waitForViews(2);
   assert.notEqual(events("$pageview")[1].properties.$pageview_id, entry.$pageview_id);
