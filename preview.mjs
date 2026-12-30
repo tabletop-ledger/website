@@ -7,6 +7,7 @@ const types = {
   ".css": "text/css",
   ".jpg": "image/jpeg",
   ".png": "image/png",
+  ".svg": "image/svg+xml",
   ".xml": "application/xml",
   ".txt": "text/plain",
 };

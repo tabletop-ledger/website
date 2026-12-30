@@ -19,6 +19,7 @@ const types = {
   ".css": "text/css",
   ".jpg": "image/jpeg",
   ".png": "image/png",
+  ".svg": "image/svg+xml",
   ".xml": "application/xml",
   ".txt": "text/plain",
 };
@@ -478,4 +479,99 @@ test("consent limits native Core Web Vitals and redacted exceptions", async (t) 
   assert.equal(events("$exception").length, 2);
   assert.equal(events("$web_vitals").length, 3);
   await c.close();
+});
+
+test("design controls, contrast, responsive layout and device frames stay consistent", async (t) => {
+  const b = await launch(t);
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    const { context: c, requests } = await context(b, { viewport: { width, height: 900 } });
+    const page = await c.newPage();
+    await page.goto(siteOrigin + "/");
+    const banner = page.locator("[data-consent-banner]");
+    await banner.waitFor({ state: "visible" });
+    const consentSizes = await banner
+      .locator("button")
+      .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
+    assert.equal(consentSizes[0], consentSizes[1]);
+    assert.ok(consentSizes.every((height) => height >= 48));
+    await page.getByRole("button", { name: "No thanks" }).click();
+    // WCAG contrast ratio of the shared colors against their actual surfaces.
+    const ratios = await page.evaluate(() => {
+      const rgb = (value) => value.match(/\d+/g).slice(0, 3).map(Number);
+      const luminance = (value) =>
+        rgb(value)
+          .map((x) => x / 255)
+          .map(
+            (x, i) =>
+              (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4) *
+              [0.2126, 0.7152, 0.0722][i],
+          )
+          .reduce((sum, x) => sum + x, 0);
+      const contrast = (a, b) => {
+        const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+        return (high + 0.05) / (low + 0.05);
+      };
+      const style = (selector) => getComputedStyle(document.querySelector(selector));
+      const cream = style("body").backgroundColor;
+      const primary = style(".hero-actions .primary");
+      const secondary = style(".hero-actions .secondary");
+      return {
+        body: contrast(style(".hero-body").color, cream),
+        platform: contrast(style(".platform-line").color, cream),
+        primary: contrast(primary.color, primary.backgroundColor),
+        secondary: contrast(secondary.color, cream),
+        outline: contrast(secondary.borderTopColor, cream),
+        sample: contrast(
+          style(".sample-copy p:not(.lead-short)").color,
+          style(".sample-section").backgroundColor,
+        ),
+      };
+    });
+    const { outline, ...textRatios } = ratios;
+    for (const [name, ratio] of Object.entries(textRatios)) {
+      assert.ok(ratio >= 4.5, `text contrast: ${name} at ${width}: ${ratio}`);
+    }
+    assert.ok(outline >= 3, `outline contrast: ${outline}`);
+    const design = await page.evaluate(async () => {
+      const art = document.querySelector(".forest-art");
+      await art.decode();
+      const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const front = bounds(".device-front .screen");
+      const back = bounds(".device-back .screen");
+      const buttons = [...document.querySelectorAll(".hero-actions .button")];
+      return {
+        overflow: document.documentElement.scrollWidth > innerWidth,
+        artLoaded: art.naturalWidth > 0,
+        artBelowCopy: bounds(".platform-line").bottom <= bounds(".forest-art").top,
+        buttons: buttons.map((el) => ({
+          height: el.getBoundingClientRect().height,
+          radius: getComputedStyle(el).borderRadius,
+          font: getComputedStyle(el).fontSize,
+        })),
+        noPhoneOverlap: front.right <= back.left,
+      };
+    });
+    assert.equal(design.overflow, false, `home overflows at ${width}`);
+    assert.equal(design.artLoaded, true);
+    assert.equal(design.artBelowCopy, true);
+    assert.equal(design.noPhoneOverlap, true);
+    assert.deepEqual(design.buttons[0], design.buttons[1]);
+    assert.ok(design.buttons[0].height >= 48);
+    assert.equal(
+      await page
+        .locator(".device-front .screen")
+        .evaluate((el) => getComputedStyle(el, "::after").content),
+      '""',
+      "hardware cutout is decorative CSS rather than a modified screenshot",
+    );
+    for (const path of paths) {
+      await page.goto(siteOrigin + path);
+      assert.ok(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `page ${path} overflows at ${width}`,
+      );
+    }
+    assert.equal(requests.length, 0);
+    await c.close();
+  }
 });

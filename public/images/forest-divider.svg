@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 112" width="1440" height="112" preserveAspectRatio="xMidYMax slice">
+  <defs>
+    <g id="pine">
+      <path d="M0 0 13 23H7L22 42H12L29 63H3V76H-3V63H-29L-12 42H-22L-7 23H-13Z"/>
+    </g>
+  </defs>
+  <path fill="#dce3c9" d="M0 67C204 37 305 53 471 72S735 19 889 35 1227 80 1440 38V112H0Z"/>
+  <path fill="#b9c7a8" d="M0 91C205 67 318 88 478 91S734 65 932 76 1250 63 1440 85V112H0Z"/>
+  <g fill="#718c72">
+    <use href="#pine" transform="translate(25 19) scale(1.18)"/>
+    <use href="#pine" transform="translate(73 50) scale(.8)"/>
+    <use href="#pine" transform="translate(119 37) scale(1)"/>
+    <use href="#pine" transform="translate(170 70) scale(.55)"/>
+    <use href="#pine" transform="translate(1268 62) scale(.66)"/>
+    <use href="#pine" transform="translate(1312 39) scale(.96)"/>
+    <use href="#pine" transform="translate(1363 56) scale(.76)"/>
+    <use href="#pine" transform="translate(1415 17) scale(1.25)"/>
+  </g>
+  <g fill="#3c654c">
+    <use href="#pine" transform="translate(4 52) scale(.8)"/>
+    <use href="#pine" transform="translate(94 62) scale(.66)"/>
+    <use href="#pine" transform="translate(1344 69) scale(.56)"/>
+    <use href="#pine" transform="translate(1440 45) scale(.88)"/>
+  </g>
+</svg>
